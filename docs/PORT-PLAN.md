@@ -40,7 +40,14 @@ Capability checklist and FH4 status:
 - [ ] Hot reload
 - [ ] Update checks (GitHub), crash reports, sessions, save snapshots
 - [ ] DualSense / non-XInput pad reading
-- [ ] add_sql into live CDatabase (identification = 0.2.4, pending test)
+- [ ] add_sql into live CDatabase (CDatabase IDENTIFIED 2026-12-30
+      by hooktest 0.2.5: global RVA 0x7F7C7C0, vtable RVA 0x5560640,
+      exec slot 9 RVA 0x3387480, sig (self,out,sql,r9); game SQL
+      logged incl. Data_Car queries. First SQL per Levente: every
+      car in autoshow = UPDATE Data_Car SET NotAvailableInAutoshow=0
+      (783 cars, 288 hidden; gamedb decrypted offline, 262 tables,
+      workspace/fh4-camera/gamedb_decrypted.slt). autoshow mod
+      0.1.0 placed, awaiting test.)
 - [ ] String-table key service (add_string_key equivalent)
 - [ ] MODS page in game menu (tile, page, toggle/slider rows)
 - [ ] Upgrade bridge (shop rows, basket, commit/abandon, credits,
