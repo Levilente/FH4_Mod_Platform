@@ -4,7 +4,7 @@ Mod loader and documented API for Forza Horizon 4 (native PC, final
 build), porting the FH3 Mod Platform (v1.5.0 / API 18) capability set
 1:1. Offline / single-player only.
 
-**Current version: 5.1.5 (API version 2, 62 documented exports).**
+**Current version: 5.1.6 (API version 2, 62 documented exports).**
 See [docs/api.md](docs/api.md) for the full API and
 [docs/PORT-PLAN.md](docs/PORT-PLAN.md) for the parity checklist,
 proof ladder and honest proven/unproven status.
@@ -48,7 +48,7 @@ proof ladder and honest proven/unproven status.
 
 ## Honest status
 
-5.0.4–5.1.5 (A-button submenu entry fix, All settings / Updates /
+5.0.4–5.1.6 (A-button submenu entry fix, All settings / Updates /
 About views, setting-row/command/interface API, GitHub update
 checks, sessions, command pipe, restart-required flow and several
 offline-audit fixes) are built and offline-verified — exports

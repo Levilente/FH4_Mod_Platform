@@ -555,7 +555,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.1.5 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.1.6 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -760,7 +760,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.5\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.6\n"
                 "[rows]\n");
       fclose(f);
       plat_log("mods.ini missing: wrote shipped defaults (6 mods, toggles at default)\n");
@@ -776,9 +776,9 @@ static void ensure_mods_ini(){
   if(present(L"rows",L"modscommand_powerunits")){
     WritePrivateProfileStringW(L"rows",L"modscommand_powerunits",nullptr,ini.c_str());
     plat_log("mods.ini merge: deleted stale [rows] modscommand_powerunits\n"); changes++; }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.5")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.5",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.5\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.6")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.6",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.6\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -816,7 +816,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.1.5 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.1.6 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -1661,7 +1661,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.5"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.6"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -2110,8 +2110,17 @@ typedef void (*Slot182Fn)(void*,unsigned,int); static Slot182Fn g_orig182=nullpt
 typedef void (*InvokeFn)(void*); static InvokeFn g_orig_invoke=nullptr;
 static void platform_invoke_hook(void* closure){
  void* popup=closure?*(void**)((char*)closure+0x10):nullptr;
- void* item=popup?*(void**)((char*)popup+0x2C8):nullptr;
+ // 5.1.6: selected item comes from game fn 0x1E30330(popup), exactly
+ // as vanilla invoke 0x1BC3EB0 and the proven Sell Car hook read it.
+ // 5.1.5 read popup+0x2C8 directly: log proof id=-1 on Restart No,
+ // then vanilla invoke dispatched id 9102 with record=nullptr into
+ // handler 0x1BBB950, crash RVA 0x1BBB97F mov rax,[r8] r8=0.
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*SelFn)(void*);
+ void* item=popup?((SelFn)(base+0x1E30330))(popup):nullptr;
  int id=item&&!IsBadReadPtr(item,0x50)?*(int*)((char*)item+0x48):-1;
+ if(g_restart_prompted)
+   mclg("restart prompt invoke id=%d popup=%p item=%p\n",id,popup,item);
  if(id==9101){ mclg("restart prompt YES: relaunching game\n");
    wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr,exe,MAX_PATH);
    // 5.1.5: clear the Fitment+ once-per-process env marker before
@@ -2144,7 +2153,8 @@ static void platform_invoke_hook(void* closure){
  // re-prompts. Vanilla invoke still runs below.
  if(g_restart_prompted){
    InterlockedExchange(&g_restart_prompted,0);
-   mclg("restart prompt dismissed by invoke id=%d (not Yes/No): prompted cleared, dirty kept, next B re-prompts\n",id); }
+   mclg("restart prompt dismissed by invoke id=%d (not Yes/No): prompted cleared, dirty kept, next B re-prompts, vanilla invoke NOT forwarded (own page, record null)\n",id);
+   return; }
  if(g_orig_invoke)g_orig_invoke(closure); }
 static void exit_own_page(void* page,const char* why){
  // Vanilla B: slot182 0x1C5F810 -> slot164 0x1C5D820 directly.
@@ -2387,7 +2397,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.1.5 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.1.6 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew

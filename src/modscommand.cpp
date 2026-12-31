@@ -7,8 +7,8 @@
 // disables the page (platform checks it in the handler).
 extern "C" __declspec(dllexport) void FH4ModInit(const char* mods_dir){
  (void)mods_dir;
- FH4PlatformRegister("Mods Page","5.1.5");
- FH4PlatformLog("modscommand","stub 5.1.5: page logic in platform service");
+ FH4PlatformRegister("Mods Page","5.1.6");
+ FH4PlatformLog("modscommand","stub 5.1.6: page logic in platform service");
 }
 extern "C" __declspec(dllexport) void FH4ModShutdown(){}
 BOOL WINAPI DllMain(HINSTANCE,DWORD,LPVOID){return TRUE;}

@@ -1,4 +1,4 @@
-# FH4 Mod Platform API (5.1.5, API version 2)
+# FH4 Mod Platform API (5.1.6, API version 2)
 
 Mods are DLLs in `fh4-mods/` exporting `FH4ModInit(const char* mods_dir)`.
 Enable/disable and load order live in `fh4-mods/mods.ini` (`name=1/0`, file order = load order).
@@ -361,3 +361,14 @@ any reader (stale `[rows] modscommand_powerunits` deleted,
 `[versions] modscommand` stamped, missing shipped `[mods]` keys added
 with defaults, existing values/order untouched). DataSource capture
 only happens for known descriptor indices and logs pointer changes.
+
+## 5.1.6: restart prompt No crash fix (log-proven)
+
+Selected popup item must be read with game fn `0x1E30330(popup)`, as
+vanilla invoke `0x1BC3EB0` and Sell Car do; reading `popup+0x2C8`
+directly gave id=-1 on Restart No in 5.1.5, vanilla invoke then
+dispatched id 9102 with record=nullptr into handler `0x1BBB950`,
+crash RVA `0x1BBB97F`. Yes/No ids are handled in the platform invoke
+hook and never forwarded; an unknown invoke while the restart prompt
+is up is also not forwarded (own page, null record), prompted clears,
+dirty is kept, next B re-prompts.
