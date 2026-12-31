@@ -237,3 +237,82 @@ formats recreated on the FH4 map. Not a planned goal, theory only.
   and online gating carry over.
 - No build handed over until the mechanism it claims is proven offline
   as far as possible; runtime claims wait for Levente's log.
+
+## Status update 2026-12-31 — platform 5.1.5 (API version 2)
+
+This section supersedes the checklist states above where they differ.
+GitHub was last updated at 0.4.2 (ac081e5, 2026-12-30); this push
+brings main to the full 5.1.5 source/docs.
+
+### Hard rules learned
+- **Never patch FH4 code bytes.** Changing them crashes the process
+  before the patched code runs (code-integrity protection);
+  identical-byte rewrites pass. All hooks are data-level: vtable,
+  descriptor, registry, stateflow, mediapc XAML, in-memory SQL.
+- Entry is the **dinput8** proxy with a foreground/CDatabase-gated
+  loader. xinput1_3 mere presence froze startup; fixed-delay loading
+  was a race. An intermittent legal-screen freeze still recurs
+  rarely (Ctrl+Alt+Del workaround, cause unproven).
+- Audit factory data for **all** cars/rows before building SQL;
+  re-add functions one at a time after a breakage; the log must
+  name the exact fault (heartbeat/watchdog/stage markers,
+  exec/exec-gap logging — docs/logging.md).
+- Everything that can be API is API, documented in docs/api.md and
+  src/fh4_platform_api.h, once proven; platform and mods build on it.
+
+### Proven in game
+- Loader, exe identification + fail-safe, mods.ini
+  enable/disable/load order, add_sql into live CDatabase
+  (every car in autoshow).
+- Wheel spacers 0.5 cm steps to 15 cm front+rear, visible/priced;
+  extended ride height with FH6-style bump-stop fix (guarded
+  adjustable rows only; Scirocco/Ferrari verified at max lowering).
+  Both now the separate **FH4 Fitment+** DLL (4.6.0).
+- **Sell Car** end to end (4.5.0): SELL CAR above REMOVE CAR FROM
+  GARAGE (REMOVE stays), two selectable Yes/No rows with price,
+  credits via the game setter, vanilla remove.
+- **SkipIntro** (4.6.0, platform.ini, default off). SkipMainMenu
+  failed and was removed at Levente's word (4.6.2).
+- Own Mods page (5.0.3): registered AVUI type/scene 1000/behavior,
+  own XAML + stateflow, INSTALLED MODS with one row per mod,
+  name + version, On/Off; B exits via vanilla slot164. Not a
+  stolen HUD/Settings/Extras page; Settings stays original.
+  Entering a mod (A) crashed in 5.0.3 — that build is the kept-good
+  rollback; its full source was placed in the game folder.
+
+### Built offline, NOT yet proven in game (5.0.4–5.1.5)
+- A-button submenu entry on the UI thread (5.0.4 root cause:
+  view switch + Visibility raise from the poll thread read a null
+  TLS UI context).
+- All settings / Updates / About as real own views (5.0.5).
+- API to 62 exports: RegisterEx, setting rows
+  (OnOff/Slider/Choice/Link/Hotkey), commands, inter-mod
+  interfaces, string registry, power-units conversion API, offline
+  gating, upgrade-bridge display rows, sessions, WaitForMods,
+  mediapc ownership, command pipe + fh4mod CLI, hook registry,
+  needs-restart flow with native Restart now/later popup, hotkey
+  modifiers.
+- Real GitHub update checks, crash report files, hot reload
+  registry cleanup.
+- Two offline audit rounds on 5.1.3/5.1.4 found code-proven bugs
+  (hot-reload SQL accumulation, selection index underflow, restart
+  env marker killing Fitment+ after Restart Yes, mods.ini reset on
+  unzip, Sell Car toggle desync, and more); fixed in 5.1.4/5.1.5.
+  All builds BUILD_OK, exports verified against the header, XML
+  parsed, version strings checked. In-game proof still owed.
+
+### Known gaps
+- Slider/choice rows render as the proven OnOff spinner on the
+  Mods page; full range is API-side.
+- No vanilla power-readout intercept (NumUnitConverter anchor),
+  no game string-table insertion, no in-game online-flag anchor,
+  no mouse-click selection sync.
+- Spacer purchase/fit/persist/revert unconfirmed.
+- ForceSolo/network-popup removal: stateflow override hung
+  loading, removed; no safe route proven.
+- Individual mods (Airride, NitroSystem, LetEmRoar, LiveryMod
+  modelbin generation, LaunchControl, DualSense, AntiLag) have
+  anchor research in docs/anchors-*.md and their own side chats;
+  implementations are unstarted/unproven in FH4.
+- Add-on car support + converter pipeline, FH6 S15 replace and
+  BeamNG-sourced cars remain the follow-on after platform parity.

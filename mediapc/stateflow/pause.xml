@@ -1,0 +1,2875 @@
+<stategroup id="pause">
+  <private_state id="wait_for_pause">
+    <entry target="." />
+    <exit id="pause" />
+    <exit id="mulligan" />
+    <exit id="photo_mode_on" />
+    <exit id="telemetry_on" />
+    <exit id="telemetry_off" />
+    <exit id="map" />
+    <exit id="radio_left" />
+    <exit id="radio_right" />
+    <exit id="launch_rivals" />
+    <exit id="messagecenter" />
+    <exit id="rivals_deep_link" />
+    <exit id="forcejoin_club_mode" />
+    <exit id="show_skill_tree" />
+    <exit id="show_my_horizon_life" />
+    <exit id="show_mie_intro" />
+    <exit id="show_expansion_one_upsell" />
+    <exit id="show_expansion_two_upsell" />
+    <exit id="show_network_diagnostics" />
+    <exit id="show_forza_events_overview" />
+    <exit id="mulligan_online" />
+    <exit id="mulligan_online_freeroam" />
+    <exit id="virtual_keyboard" />
+    <exit id="show_tombola" />
+    <exit id="show_super_tombola" />
+    <exit id="launch_join_party_season_transition_flow" />
+    <exit id="show_brick_challenges" />
+    <exit id="show_immediate_upsell" />
+    <exit id="show_bucketlist_challenge_settings" />
+    <exit id="show_super7" />
+    <exit id="show_super7_highstakes" />
+
+    <behavior id="WaitForPause">
+      <transition id="onPause" target=".pause" />
+      <transition id="onMulligan" target=".mulligan" />
+      <transition id="onMulliganOnline" target=".mulligan_online" />
+      <transition id="onMulliganOnlineFreeroam" target=".mulligan_online_freeroam" />
+      <transition id="onPhotoMode" target=".photo_mode_on" />
+      <transition id="onTelemetryOn" target=".telemetry_on" />
+      <transition id="onTelemetryOff" target=".telemetry_off" />
+      <transition id="onMap" target=".map" />
+      <transition id="onRadioLeft" target=".radio_left" />
+      <transition id="onRadioRight" target=".radio_right" />
+      <transition id="onLaunchRivals" target=".launch_rivals" />
+      <transition id="onMessageCenter" target=".messagecenter" />
+      <transition id="onRivalsDeepLink" target=".rivals_deep_link" />
+      <transition id="onForceJoinClub" target=".forcejoin_club_mode" />
+      <transition id="onShowSkillTree" target=".show_skill_tree" />
+      <transition id="onShowMyHorizonLife" target=".show_my_horizon_life" />
+      <transition id="onShowMultiplayerIE" target=".show_mie_intro" />
+      <transition id="onShowNetworkDiagnostics" target=".show_network_diagnostics" />
+      <transition id="onShowExpansionOneUpsell" target=".show_expansion_one_upsell" />
+      <transition id="onShowExpansionTwoUpsell" target=".show_expansion_two_upsell" />
+      <transition id="onForzaEvents" target=".show_forza_events_overview" />
+      <transition id="onVirtualKeyboard" target=".virtual_keyboard" />
+      <transition id="onShowTombola" target=".show_tombola" />
+      <transition id="onShowSuperTombola" target=".show_super_tombola" />
+      <transition id="onLaunchJoinPartySeasonTransitionFlow" target=".launch_join_party_season_transition_flow" />
+      <transition id="onShowBrickChallenges" target=".show_brick_challenges" />
+      <transition id="onShowImmediateUpsell" target=".show_immediate_upsell" />
+      <transition id="onShowBucketListChallengeSettings" target=".show_bucketlist_challenge_settings" />
+      <transition id="onShowSuper7" target=".show_super7" />
+      <transition id="onShowSuper7HighStakes" target=".show_super7_highstakes" />
+    </behavior>
+  </private_state>
+
+  <state id="replay_flow">
+    <behavior id="SendEventWrapper" event="HackHideCarLabels" exit_event="HackShowCarLabels" />
+    <behavior id="SetPlayerAwayStateWrapper" state="Away" />
+    <behavior id="SetPlayerFadeFlagWrapper" reason="replay" />
+    <behavior id="GameControlWrapper" force_take_control="false" allow_failure="false">
+      <transition id="onForceGiveUpControl" />
+    </behavior>
+
+
+    <node id="_show_replay_hud" state="ui_screens.show_replay_hud">
+      <exit id="quit_from_replay_theatre" target=".exit" />
+      <exit id="quit_from_instant_replay" target=".exit" />
+      <exit id="quit_from_post_race_replay" target=".exit" />
+      <exit id="photo_mode" target="__module_method_call" />
+    </node>
+
+    <node id="__module_method_call" state="global.module_method_call" module_id="WeatherModule" method="PauseWeatherScript" />
+    <node state="ui_screens.show_photo_mode">
+      <exit id="back" target="__should_exit_weather_script" />
+    </node>
+
+    <node id="__should_exit_weather_script" state="seasons.should_exit_weather_script">
+      <exit id="yes" target="_hide_racing_line" />
+      <exit id="no" target="_black_out" />
+    </node>
+
+    <node id="_hide_racing_line" state="global.hide_racing_line">
+      <exit target="_show_replay_hud" />
+    </node>
+
+    <node id="_black_out" state="global.black_out" />
+    <node id="resume_weather_script" state="global.module_method_call" module_id="WeatherModule" method="ResumeWeatherScript" />
+    <node state="global.wait_for_weather_ready" reason="replay_photo_mode_exit" />
+    <node state="global.fade_in" time="0.5">
+      <exit target="_hide_racing_line" />
+    </node>
+  </state>
+
+  <private_state id="photo_mode_online_enter">
+    <node state="global.hide_racing_line" />
+    <node state="global.module_method_call" module_id="PhotoModeModule" method="TakeOwnershipOfCars" />
+    <node state="global.module_method_call" module_id="PhotoModeModule" method="ActivatePhotomodeCollision" />
+    <node state="global.broadcast_event" event="ClearCarAwayFade" />
+    <node state="global.ai_spawning_block_traffic" blocker_id="PhotoModeOnline" />
+    <node state="global.module_method_call" module_id="WeatherModule" method="PauseWeatherScript" />
+    <node state="network.is_in_network_session">
+      <exit id="in_network_session" target="__set_player_held_flag" />
+      <exit id="not_in_network_session" target=".exit" />
+    </node>
+
+    <node id="__set_player_held_flag" state="network.set_player_held_flag" isPlayerHeld="true" reason="photo_mode" />
+    <node state="network.set_player_fade_flag" isFadingIn="false" reason="online_photo_mode" />
+    <node state="global.stop_simulation_when_paused" />
+    <node state="global.pause_game" />
+    <node state="global.disable_sync_traffic" />
+  </private_state>
+
+  <private_state id="photo_mode_online_exit">
+    <node id="deactivate_photomode_collision" state="global.module_method_call" module_id="PhotoModeModule" method="DeactivatePhotomodeCollision" />
+    <node state="global.broadcast_event" event="ReapplyCarAwayFade" />
+    <node state="seasons.should_exit_weather_script">
+      <exit id="yes" target="release_cars" />
+      <exit id="no" target="resume_weather_script" />
+    </node>
+
+    <node id="release_cars" state="global.module_method_call" module_id="PhotoModeModule" method="ReleaseOwnershipOfCars" />
+    <node state="network.is_in_network_session">
+      <exit id="in_network_session" target="_ai_despawn_traffic" />
+      <exit id="not_in_network_session" target="__wait_for_weather_ready" />
+    </node>
+
+    <node id="_ai_despawn_traffic" state="global.ai_despawn_traffic" />
+    <node state="global.set_spawning_universe_to_online_free_roam" />
+    <node state="global.enable_sync_traffic" />
+    <node state="network.set_player_fade_flag" isFadingIn="true" reason="online_photo_mode" />
+    <node state="global.handle_changing_mulligan_state" />
+    <node state="audio.enable_mixer_snapshot" snapshot="FLOW_Paused" />
+    <node id="__wait_for_weather_ready" state="global.wait_for_weather_ready" reason="photo_mode_online_exit" />
+    <node state="global.ai_spawning_unblock_traffic" blocker_id="PhotoModeOnline" />
+    <node state="network.set_player_fade_flag" isFadingIn="true" reason="online_photo_mode" />
+    <node state="global.show_racing_line" />
+    <node state="audio.enable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_In=0,Fade_Out=0" />
+    <node state="network.is_in_network_session">
+      <exit id="in_network_session" target="__unpause_game" />
+      <exit id="not_in_network_session" target="__set_player_held_flag" />
+    </node>
+
+    <node id="__unpause_game" state="global.unpause_game" />
+    <node state="global.update_simulation_when_paused" />
+    <node id="__set_player_held_flag" state="network.set_player_held_flag" isPlayerHeld="false" reason="photo_mode">
+      <exit target=".exit" />
+    </node>
+
+    <node id="resume_weather_script" state="global.module_method_call" module_id="WeatherModule" method="ResumeWeatherScript">
+      <exit target="release_cars" />
+    </node>
+  </private_state>
+
+  <state id="photo_mode_flow">
+    <behavior id="DisablePlayerCarPredictionWrapper" />
+    <behavior id="SendEventWrapper" event="HackHideCarLabels" exit_event="HackShowCarLabels" />
+    <behavior id="SetPlayerAwayStateWrapper" state="Photo" />
+    <behavior id="SetPlayerFadeFlagWrapper" reason="photo_mode" />
+    <behavior id="ForceLocalCarPredictionFlagsWrapper" reason="PhotoMode" />
+
+    <node state="network.force_update_local_prediction" />
+    <node state="photo_mode_online_enter" />
+    <node state="global.filechunk_caching_reduce_for_photomode" />
+    <node id="photo_mode" state="ui_screens.show_photo_mode">
+      <exit id="back" target="_black_out" />
+    </node>
+
+    <node id="_black_out" state="global.black_out" />
+    <node state="global.filechunk_caching_resume" />
+    <node id="continue" state="photo_mode_online_exit" />
+    <node state="global.fade_in" time="0.5" />
+  </state>
+
+  <private_state id="mulligan_flow_internal">
+    <entry id="enter" target="mulligan" />
+    <entry id="enter_online_freeroam" target="_enter_online_mulligan.enter_online_freeroam" />
+    <entry id="enter_online" target="_enter_online_mulligan.enter_online" />
+    <exit id="return_to_hud" />
+    <exit id="return_to_telemetry" />
+    <exit id="return_to_route_creator_hud" />
+    <exit id="return_to_bucketlist_challenge_creation_hud" />
+
+    <behavior id="SystemSpeechEventWrapper" context="Rewind" />
+    <behavior id="SetDialogueContextStateWrapper" context="PauseMenu" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_fade_in_instant" />
+    </behavior>
+
+
+    <node id="mulligan" state="global.suspend_all_huds" />
+    <node id="show_mulligan_menu" state="ui_screens.show_mulligan_menu">
+      <exit id="view_replay" target="replay_hud" />
+      <exit id="return_to_hud" target="_is_route_create_state" />
+      <exit id="return_to_telemetry" target="exit_online_mulligan_to_telemetry" />
+    </node>
+
+    <node id="replay_hud" state="replay_flow">
+      <exit target="mulligan" />
+    </node>
+
+    <node id="_is_route_create_state" state="route_blueprint.is_route_create_state">
+      <exit id="yes" target="_exit_online_mulligan" />
+      <exit id="no" target="_is_create_flow_running" />
+    </node>
+
+    <node id="_exit_online_mulligan" state="exit_online_mulligan" is_offline="{IsEntry enter}" is_online_jumpback="{IsEntry enter_online}">
+      <exit target=".return_to_route_creator_hud" />
+    </node>
+
+    <node id="_is_create_flow_running" state="bucket_list_blueprint.is_create_flow_running">
+      <exit id="yes" target="_exit_online_mulligan_to_bucketlist_challenge_creation_hud" />
+      <exit id="no" target="exit_online_mulligan_to_hud" />
+    </node>
+
+    <node id="_exit_online_mulligan_to_bucketlist_challenge_creation_hud" state="exit_online_mulligan" is_offline="{IsEntry enter}" is_online_jumpback="{IsEntry enter_online}">
+      <exit target=".return_to_bucketlist_challenge_creation_hud" />
+    </node>
+
+    <node id="exit_online_mulligan_to_hud" state="exit_online_mulligan" is_offline="{IsEntry enter}" is_online_jumpback="{IsEntry enter_online}">
+      <exit target=".return_to_hud" />
+    </node>
+
+    <node id="exit_online_mulligan_to_telemetry" state="exit_online_mulligan" is_offline="{IsEntry enter}" is_online_jumpback="{IsEntry enter_online}">
+      <exit target=".return_to_telemetry" />
+    </node>
+
+    <node id="_enter_online_mulligan" state="mulligan.enter_online_mulligan">
+      <entry id="enter_online" />
+      <entry id="enter_online_freeroam" />
+      <exit target="mulligan" />
+    </node>
+
+    <node id="_fade_in_instant" state="global.fade_in_instant">
+      <exit target=".return_to_hud" />
+    </node>
+  </private_state>
+
+  <private_state id="exit_online_mulligan">
+    <parameter id="is_offline" type="bool" />
+    <parameter id="is_online_jumpback" type="bool" />
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+
+
+    <node id="is_offline" state="global.check_bool" argument="{is_offline}">
+      <exit id="true" target="resume_all_huds" />
+      <exit id="false" target="is_online_jumpback" />
+    </node>
+
+    <node id="resume_all_huds" state="global.resume_all_huds">
+      <exit target=".exit" />
+    </node>
+
+    <node id="is_online_jumpback" state="global.check_bool" argument="{is_online_jumpback}">
+      <exit id="true" target="_exit_online_mulligan.enter_from_online_jumpback" />
+      <exit id="false" target="_exit_online_mulligan.enter_from_online_freeroam" />
+    </node>
+
+    <node id="_exit_online_mulligan" state="mulligan.exit_online_mulligan">
+      <entry id="enter_from_online_jumpback" />
+      <entry id="enter_from_online_freeroam" />
+      <exit target="resume_all_huds" />
+    </node>
+  </private_state>
+
+  <private_state id="mulligan_flow">
+    <entry id="enter_offline" target="_switch_on_module_method_bool" />
+    <entry id="enter_online" target="_switch_on_component_method_bool" />
+    <entry id="enter_online_freeroam" target="_switch_on_component_method_bool#1" />
+
+    <behavior id="GameControlWrapper" force_take_control="false" allow_failure="true">
+      <transition id="onFailedToTakeControl" />
+    </behavior>
+
+    <behavior id="MulliganPendingWrapper" />
+
+    <node id="_switch_on_module_method_bool" state="global.switch_on_module_method_bool" module_id="NetworkMatchmakingModule" method="GetConfigureForLimbo">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="_module_method_call" />
+    </node>
+
+    <node id="_module_method_call" state="global.module_method_call" module_id="NetworkGameSessionModule" method="EnterBlockSessionJoinArea" argument="Mulligan" />
+    <node id="pause_game" state="global.pause_game">
+      <exit target="mulligan_flow_internal.enter" />
+    </node>
+
+    <node id="mulligan_flow_internal" state="mulligan_flow_internal">
+      <entry id="enter" />
+      <entry id="enter_online" />
+      <entry id="enter_online_freeroam" />
+      <exit id="return_to_hud" target="exit_mulligan_to_hud" />
+      <exit id="return_to_telemetry" target="exit_mulligan_to_telemetry" />
+      <exit id="return_to_route_creator_hud" target="_show_route_blueprint_hud_and_continue" />
+      <exit id="return_to_bucketlist_challenge_creation_hud" target="_show_bucketlist_creation_hud_and_continue" />
+    </node>
+
+    <node id="exit_mulligan_to_hud" state="ui_screens.show_hud_and_continue" />
+    <node id="set_mulligan_not_in_progress" state="global.set_mulligan_in_progress" enabled="false" />
+    <node state="global.module_method_call" module_id="NetworkGameSessionModule" method="ExitBlockSessionJoinArea" argument="Mulligan">
+      <exit target=".exit" />
+    </node>
+
+    <node id="exit_mulligan_to_telemetry" state="ui_screens.show_telemetry_and_continue">
+      <exit target="set_mulligan_not_in_progress" />
+    </node>
+
+    <node id="_show_route_blueprint_hud_and_continue" state="ui_screens.show_route_blueprint_hud_and_continue">
+      <exit target="set_mulligan_not_in_progress" />
+    </node>
+
+    <node id="_show_bucketlist_creation_hud_and_continue" state="ui_screens.show_bucketlist_creation_hud_and_continue">
+      <exit target="set_mulligan_not_in_progress" />
+    </node>
+
+    <node id="_switch_on_component_method_bool" state="global.switch_on_component_method_bool" component_id="mulligan_event_handler" method="IsTakingMulliganBlocked" entity_id="mulligan">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="_switch_on_module_method_bool#1" />
+    </node>
+
+    <node id="_switch_on_module_method_bool#1" state="global.switch_on_module_method_bool" module_id="NetworkMatchmakingModule" method="GetConfigureForLimbo">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="_module_method_call#1" />
+    </node>
+
+    <node id="_module_method_call#1" state="global.module_method_call" module_id="NetworkGameSessionModule" method="EnterBlockSessionJoinArea" argument="Mulligan">
+      <exit target="mulligan_flow_internal.enter_online" />
+    </node>
+
+    <node id="_switch_on_component_method_bool#1" state="global.switch_on_component_method_bool" component_id="mulligan_event_handler" method="IsTakingMulliganBlocked" entity_id="mulligan">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="_switch_on_module_method_bool#2" />
+    </node>
+
+    <node id="_switch_on_module_method_bool#2" state="global.switch_on_module_method_bool" module_id="NetworkMatchmakingModule" method="GetConfigureForLimbo">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="_module_method_call#2" />
+    </node>
+
+    <node id="_module_method_call#2" state="global.module_method_call" module_id="NetworkGameSessionModule" method="EnterBlockSessionJoinArea" argument="Mulligan" />
+    <node state="global.broadcast_event" event="PauseReplayManager" />
+    <node state="mulligan.set_online_and_waiting" onlineandwaiting="false">
+      <exit target="mulligan_flow_internal.enter_online_freeroam" />
+    </node>
+  </private_state>
+
+  <private_state id="show_empty_scene_with_pause_tint_and_continue">
+    <behavior id="UIPageEmptySceneWithPauseTint" />
+  </private_state>
+
+  <private_state id="pause_menu_flow">
+    <entry id="enter" target="_transitiontags_screenblur#1" />
+    <entry id="entertomessagecenter" target="set_sticky_for_message_center_rivals" />
+    <entry id="entertorivalsdeeplink" target="set_sticky_for_monthly_rivals" />
+    <entry id="enter_photo_mode" target="_set_global_arui_hidden" />
+    <entry id="enter_forcejoin_club_mode" target="set_sticky_for_clubs" />
+    <entry id="enter_show_skill_tree" target="skill_tree_notification" />
+    <entry id="enter_show_my_horizon_life" target="my_horizon_life_from_pause_menu" />
+    <entry id="enter_mie_intro" target="set_sticky_for_mie" />
+    <entry id="enter_show_expansion_one_upsell" target="show_expansion_one_upsell" />
+    <entry id="enter_show_expansion_two_upsell" target="show_expansion_two_upsell" />
+    <entry id="enter_network_diagnostics" target="pause_menu.enter_network_diagnostics" />
+    <entry id="enter_forza_events" target="set_sticky_for_forza_events" />
+    <entry id="enter_show_tombola" target="tombola_from_freeroam.enter" />
+    <entry id="enter_show_super_tombola" target="tombola_from_freeroam.enter_super" />
+    <entry id="enter_return_to_game" target="_return_to_game_flow.enter" />
+    <entry id="enter_show_brick_challenges" target="show_brick_challenge_flow_from_hud" />
+    <entry id="enter_show_bucketlist_challenge_settings" target="launch_bucketlist_creation_flow.skip_to_settings" />
+    <entry id="enter_show_super7" target="super7_from_pause_menu" />
+    <entry id="enter_show_super7_highstakes" target="super7highstakes_from_pause_menu" />
+    <exit id="exit_to_hud" />
+    <exit id="exit_to_copter" />
+    <exit id="exit_behind_loading_screen" />
+    <exit id="exit_to_mie" />
+    <exit id="exit_quit_event" />
+    <exit id="exit_from_restart" />
+    <exit id="exit_hud_fade_up" />
+    <exit id="exit_behind_fade_out" />
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_transitiontags_clear#2" />
+    </behavior>
+
+    <behavior id="UIContextWrapper" flag_name="IsInPauseFlow" />
+    <behavior id="EnableSystemReservation" reason="pause_menu" />
+    <behavior id="WaitForEvent" event="LaunchCustomBlueprintFlow">
+      <transition id="onReady" target="_setup_player_holding" />
+    </behavior>
+
+
+    <node id="_transitiontags_screenblur#1" state="ui_screens.transitiontags_screenblur">
+      <exit target="pause_menu.enter" />
+    </node>
+
+    <node id="pause_menu" state="ui_screens.show_pause_menu_tiled">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <entry id="enter_mie_intro" />
+      <entry id="enter_network_diagnostics" />
+      <exit id="back" target="unpause_and_exit_to_hud" />
+      <exit id="photo_collection" target="photo_collection" />
+      <exit id="online_player_list" target="online_player_list" />
+      <exit id="online_party_list" target="online_party_list" />
+      <exit id="forza_events" target="forza_events" />
+      <exit id="map" target="_switch_on_module_method_bool_show_vip" />
+      <exit id="photo_mode" target="_set_global_arui_hidden" />
+      <exit id="drone_mode" target="unpause_and_exit_to_copter" />
+      <exit id="my_profile" target="_my_profile_flow.enter" />
+      <exit id="return_to_game" target="_return_to_game_flow.enter" />
+      <exit id="star_card" target="star_card_flow" />
+      <exit id="online_public_roadtrip" target="online_public_roadtrip" />
+      <exit id="online_public_custom_roadtrip" target="online_public_custom_matchmaking" />
+      <exit id="online_public_freeroam" target="_set_horizon_life_connection_preference_online" />
+      <exit id="online_private_roadtrip" target="online_private_roadtrip" />
+      <exit id="online_settings_menu" target="_my_profile_flow.enter_online_options" />
+      <exit id="mods_page" target="mods_options" />
+      <exit id="start_ugc" target="pause_not_implemented" />
+      <exit id="message_center" target="message_center" />
+      <exit id="buy_cars" target="_new_autoshow" />
+      <exit id="my_cars" target="_car_select_garage_pause_menu.enter" />
+      <exit id="tune_car" target="tune_car_select.enter" />
+      <exit id="auction_alerts" target="auction_alerts" />
+      <exit id="barn_finds" target="pause_not_implemented" />
+      <exit id="photos" target="photo_gallery" />
+      <exit id="blueprints" target="_ugc_blueprints_flow" />
+      <exit id="challenges" target="_bucketlist_progress_flow" />
+      <exit id="super7" target="super7_from_pause_menu" />
+      <exit id="super7_highstakes" target="super7highstakes_from_pause_menu" />
+      <exit id="my_horizon_life" target="my_horizon_life_from_pause_menu" />
+      <exit id="season_planner" target="_current_season_sellsheet_flow" />
+      <exit id="series_rewards" target="show_series_rewards.enter" />
+      <exit id="tombola" target="tombola.enter" />
+      <exit id="super_tombola" target="super_tombola.enter_super" />
+      <exit id="car_mastery" target="skill_tree" />
+      <exit id="quit_event" target="_is_race_active" />
+      <exit id="restart_event" target="restart_event" />
+      <exit id="return_to_single_player" target="return_to_single_player.enter" />
+      <exit id="return_to_single_player_from_diagnostics" target="return_to_single_player.enter_from_diagnostics" />
+      <exit id="stats" target="stats" />
+      <exit id="extras_list" target="_marketplace_extras" />
+      <exit id="expansion_packs" target="_marketplace_expansion_pack" />
+      <exit id="car_packs" target="_marketplace_car_pack.enter" />
+      <exit id="festival_rivals" target="_rivals_flow.festival" />
+      <exit id="monthly_rivals" target="_rivals_flow.monthly" />
+      <exit id="street_race_rivals" target="_rivals_flow.street_race" />
+      <exit id="showcase_rivals" target="_rivals_flow.showcase" />
+      <exit id="my_rivals" target="my_rivals" />
+      <exit id="club_leaderboard" target="_show_club_level_leaderboard" />
+      <exit id="show_mie" target=".exit_to_mie" />
+      <exit id="bucket_list_blueprint" target="_show_bucket_list_message_center.enter" />
+      <exit id="mountain_bucketlist" target="mountain_bucket_list" />
+      <exit id="grandmaster_players" target="_show_grandmaster_player_leaderboard" />
+      <exit id="grandmaster_teams" target="_show_grandmaster_teams_leaderboard" />
+      <exit id="quick_chat_select" target="quick_chat_select" />
+      <exit id="treasure_hunt" target="_show_treasure_hunt_menu" />
+      <exit id="festival_pass" target="_festival_pass_flow_from_pause" />
+      <exit id="car_collection" target="_show_star_card_car_collection_menu#2" />
+      <exit id="brick_challenges" target="_show_brick_challenge_flow_with_exit_to_freeroam" />
+      <exit id="online_eliminator" target="online_eliminator" />
+      <exit id="launch_content_upsell" target="launch_content_upsell" />
+      <exit id="create_community_challenge" target="launch_bucketlist_creation_flow.enter" />
+      <exit id="browse_community_challenges" target="_show_bucketlist_blueprint_ugc_browser.enter" />
+      <exit id="rare_car_dealership" target="_show_rare_car_dealership" />
+    </node>
+
+    <node id="unpause_and_exit_to_hud" state="global.dummy_state" />
+    <node id="_transitiontags_clear#2" state="ui_screens.transitiontags_clear">
+      <exit target=".exit_to_hud" />
+    </node>
+
+    <node id="photo_collection" state="ui_screens.show_photo_collection">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="online_player_list" state="ui_screens.show_online_player_list">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="online_party_list" state="ui_screens.show_online_party_list">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="online_friend_list" target="online_friend_list" />
+    </node>
+
+    <node id="online_friend_list" state="ui_screens.show_online_friend_list">
+      <exit id="back" target="online_party_list" />
+    </node>
+
+    <node id="forza_events" state="ui_screens.show_forza_events">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="_switch_on_module_method_bool_show_vip" state="global.switch_on_module_method_bool" module_id="UIContextModule" method="IsInFreeroam">
+      <exit id="true" target="pause_flow_pre_map" />
+      <exit id="false" target="_map_wrapper" />
+    </node>
+
+    <node id="pause_flow_pre_map" state="initial_experience.attempt_to_show_vip_house" already_going_to_map="true" />
+    <node id="_map_wrapper" state="map_wrapper">
+      <exit id="back" target="back_from_map" />
+      <exit id="initiate_fast_travel" target="exit_whitespace_for_fast_travel" />
+      <exit id="return_to_hud" target="unpause_and_exit_to_hud" />
+      <exit id="campaign_screen" target="campaign_screen_from_map" />
+    </node>
+
+    <node id="back_from_map" state="show_empty_scene_with_pause_tint_and_continue" />
+
+    <!--lol we don't know exactly when the map memory will be freed. 4 frames to clear the tracker, then some timeslicing to release gpu resources-->
+    <node state="global.wait_for_frames" frames="6">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="exit_whitespace_for_fast_travel" state="pause_cinematic_exit" transition_out="false" />
+    <node state="fast_travel.fast_travel_with_map_unload_delay">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="campaign_screen_from_map" state="ui_screens.campaign_screen_from_map">
+      <exit id="to_my_horizon_life" target="my_horizon_life_from_map" />
+      <exit id="to_brick_challenges" target="brick_challenges_from_map" />
+    </node>
+
+    <node id="my_horizon_life_from_map" state="horizon_life.my_horizon_life_flow" map_transition_allowed="true">
+      <exit id="back" target="_map_wrapper" />
+      <exit id="show_map" target="_map_wrapper" />
+    </node>
+
+    <node id="brick_challenges_from_map" state="ui_screens.show_brick_challenge_flow_with_exit_to_freeroam">
+      <exit id="back" target="_map_wrapper" />
+      <exit id="exit_to_freeroam" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="_set_global_arui_hidden" state="global.set_global_arui_hidden" />
+    <node state="ui_screens.transitiontags_clear" />
+    <node state="pause_cinematic_exit" transition_out="false" skip_flow="{IsEntry enter_photo_mode}" />
+    <node state="network.set_player_held_flag" isPlayerHeld="true" reason="pause" />
+    <node state="network.set_player_fade_flag" isFadingIn="false" reason="pause" />
+    <node id="photo_mode" state="photo_mode_flow" />
+    <node state="pause_cinematic_enter" skip_flow="{IsEntry enter_photo_mode}" />
+    <node state="ui_screens.transitiontags_screenblur" />
+    <node state="global.set_global_arui_visible" />
+    <node id="photo_mode_finished" state="global.check_bool" argument="{IsEntry enter_photo_mode}">
+      <exit id="true" target="unpause_and_exit_to_hud" />
+      <exit id="false" target="pause_menu.enterback" />
+    </node>
+
+    <node id="unpause_and_exit_to_copter" state="ui_screens.transitiontags_clear">
+      <exit target=".exit_to_copter" />
+    </node>
+
+    <node id="_my_profile_flow" state="my_profile_flow">
+      <entry id="enter" />
+      <entry id="enter_online_options" />
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="_return_to_game_flow" state="destination_hub.return_to_game_flow" from_pause="true" is_player_house="false">
+      <entry id="enter" />
+      <entry id="enter_cold_boot" />
+      <exit id="exit_to_featured_car" target="_new_autoshow" />
+      <exit id="coldboot_drive" target="exit_rivals_help" />
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_new_autoshow" state="new_autoshow">
+      <exit id="exit_to_loading" target="unpause_and_exit_behind_loading_screen" />
+    </node>
+
+    <node id="unpause_and_exit_behind_loading_screen" state="ui_screens.transitiontags_clear">
+      <exit target=".exit_behind_loading_screen" />
+    </node>
+
+    <node id="exit_rivals_help" state="global.end_xbox_help_context" topic="RivalsArticle">
+      <exit target="unpause_and_exit_behind_loading_screen" />
+    </node>
+
+    <node id="star_card_flow" state="ui_screens.star_card_flow">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="online_public_roadtrip" state="network_matchmaking.fire_start_matchmaking" session_type="RoadTrip" public="true" telemetry_context="Pause">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="online_public_custom_matchmaking" state="network_matchmaking.fire_start_matchmaking" session_type="RoadTrip" public="true" telemetry_context="Pause">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="_set_horizon_life_connection_preference_online" state="network.set_horizon_life_connection_preference_online" />
+    <node id="online_public_freeroam" state="network_matchmaking.fire_start_matchmaking" session_type="Life" public="true" telemetry_context="Pause" configure_session_type_from_track="true">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="online_private_roadtrip" state="network_matchmaking.fire_start_matchmaking" session_type="RoadTrip" public="false" telemetry_context="Pause">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="pause_not_implemented" state="ui_screens.not_implemented">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <!--Main message centre in pause menu-->
+    <node id="message_center" state="show_message_center">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="marketplace_pack_select" target="marketplace_pack_message_center.enter" />
+      <exit id="rivals_monthly_select" target="pause_menu.enterback" />
+      <exit id="rivals_event_select" target="pause_menu.enterback" />
+      <exit id="tombola" target="tombola_from_messagecenter.enter" />
+      <exit id="auction" target="pause_menu.enterback" />
+      <exit id="super_tombola" target="super_tombola_from_messagecenter.enter_super" />
+    </node>
+
+    <node id="marketplace_pack_message_center" state="ui_screens.marketplace_car_pack">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="message_center" />
+      <exit id="view_cars" target="marketplace_car_select_message_center.enter" />
+    </node>
+
+    <node id="marketplace_car_select_message_center" state="ui_screens.marketplace_car_select">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="marketplace_pack_message_center.enterback" />
+      <exit id="continue" target="marketplace_pack_message_center.enterback" />
+    </node>
+
+    <node id="tombola_from_messagecenter" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false">
+      <entry id="enter" />
+      <entry id="enter_super" />
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="super_tombola_from_messagecenter" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false">
+      <entry id="enter_super" />
+      <entry id="enter" />
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_car_select_garage_pause_menu" state="ui_screens.car_select_garage_pause_menu">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="car_view" target="_new_autoshow" />
+      <exit id="deliver_car_to_player" target="exit_whitespace_for_car_delivery" />
+    </node>
+
+    <node id="exit_whitespace_for_car_delivery" state="pause_cinematic_exit" transition_out="false" />
+    <node state="deliver_car_to_player">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="tune_car_select" state="ui_screens.tune_menu_without_upgrades">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="back_modified" target="commit_choices" />
+      <exit id="exit_upgrades_flow" target="commit_choices" />
+    </node>
+
+    <node id="commit_choices" state="global.commit_car_choices">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <!--auction specific on pause menu-->
+    <node id="auction_alerts" state="ui_screens.show_auction_messages">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="auction" target="pause_menu.enterback" />
+    </node>
+
+    <node id="photo_gallery" state="ui_screens.show_photo_gallery_scene">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_ugc_blueprints_flow" state="ugc_blueprints_flow">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_bucketlist_progress_flow" state="bucketlist_progress_flow">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="exit" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="super7_from_pause_menu" state="super7.super7_flow">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="play_challenge" target="_play_super7_challenge" />
+      <exit id="exit_to_freeroam" target="unpause_and_exit_to_hud" />
+      <exit id="show_rewards_pool" target="show_highstakes_reward_pool" />
+    </node>
+
+    <node id="_play_super7_challenge" state="bucket_list_activation.play_super7_challenge">
+      <exit target="_play_ugc_challenge.play_solo" />
+    </node>
+
+    <node id="_play_ugc_challenge" state="bucket_list_activation.play_ugc_challenge">
+      <entry id="play_solo" />
+      <entry id="play_coop" />
+      <exit target=".exit_behind_fade_out" />
+    </node>
+
+    <node id="show_highstakes_reward_pool" state="ui_screens.show_super7_highstakes_reward_pool_scene">
+      <exit id="back" target="super7highstakes_from_pause_menu" />
+    </node>
+
+    <node id="super7highstakes_from_pause_menu" state="super7.super7_highstakes_flow">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="play_challenge" target="_play_super7_challenge" />
+      <exit id="show_rewards" target="_super7_rewards_flow" />
+      <exit id="show_reward_pool" target="show_highstakes_reward_pool" />
+      <exit id="exit_to_freeroam" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="_super7_rewards_flow" state="post_race_flow.super7_rewards_flow">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="my_horizon_life_from_pause_menu" state="horizon_life.my_horizon_life_flow" map_transition_allowed="true">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="show_map" target="_map_wrapper_from_horizon_life" />
+    </node>
+
+    <node id="_map_wrapper_from_horizon_life" state="map_wrapper">
+      <exit id="back" target="my_horizon_life_from_pause_menu" />
+      <exit id="initiate_fast_travel" target="exit_whitespace_for_fast_travel" />
+      <exit id="return_to_hud" target="unpause_and_exit_to_hud" />
+      <exit id="campaign_screen" target="campaign_screen_map" />
+    </node>
+
+    <node id="campaign_screen_map" state="ui_screens.campaign_screen_from_map">
+      <exit id="to_my_horizon_life" target="my_horizon_life_from_pause_menu" />
+      <exit id="to_brick_challenges" target="brick_challenges_from_my_horizon_life_map" />
+    </node>
+
+    <node id="brick_challenges_from_my_horizon_life_map" state="ui_screens.show_brick_challenge_flow_with_exit_to_freeroam">
+      <exit id="back" target="_map_wrapper_from_horizon_life" />
+      <exit id="exit_to_freeroam" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="_current_season_sellsheet_flow" state="ui_screens.current_season_sellsheet_flow">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="show_series_rewards" state="ui_screens.show_series_rewards">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="claim_rewards" target="_show_claim_series_rewards" />
+    </node>
+
+    <node id="_show_claim_series_rewards" state="ui_screens.show_claim_series_rewards">
+      <exit id="back" target="show_series_rewards.enterback" />
+    </node>
+
+    <node id="tombola" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false" enable_skip="true">
+      <entry id="enter" />
+      <entry id="enter_super" />
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="super_tombola" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false" enable_skip="true">
+      <entry id="enter_super" />
+      <entry id="enter" />
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="skill_tree" state="ui_screens.show_skill_tree_menu">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="tombola" target="tombola_from_skill_tree.enter" />
+      <exit id="exit_pause" target="unpause_and_exit_to_hud" />
+      <exit id="super_tombola" target="_start_tombola_flow#1.enter_super" />
+    </node>
+
+    <node id="tombola_from_skill_tree" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false">
+      <entry id="enter" />
+      <entry id="enter_super" />
+      <exit id="back" target="skill_tree" />
+    </node>
+
+    <node id="_start_tombola_flow#1" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false">
+      <entry id="enter_super" />
+      <entry id="enter" />
+      <exit id="back" target="skill_tree" />
+    </node>
+
+    <node id="_is_race_active" state="career.is_race_active">
+      <exit id="yes" target="quit_or_finish_check_is_rivals" />
+      <exit id="no" target="_get_bucketlist_connectivity" />
+    </node>
+
+    <node id="quit_or_finish_check_is_rivals" state="global.is_in_rivals_event">
+      <exit id="yes" target="check_got_lap_time" />
+      <exit id="no" target="prepare_for_quit" />
+    </node>
+
+    <node id="check_got_lap_time" state="global.any_laps_completed">
+      <exit id="yes" target="finish_rivals_event" />
+      <exit id="no" target="prepare_for_quit" />
+    </node>
+
+    <node id="finish_rivals_event" state="global.request_finish_rivals">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="prepare_for_quit" state="global.quit_race" />
+    <node state="network.is_in_network_session">
+      <exit id="in_network_session" target="__switch_on_session_type" />
+      <exit id="not_in_network_session" target="__is_in_race_encounters" />
+    </node>
+
+    <node id="__switch_on_session_type" state="network.switch_on_session_type">
+      <exit id="life" target="__is_in_race_encounters" />
+      <exit id="road_trip" target="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_QUIT_RACE" />
+      <exit id="event" target="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_QUIT_RACE" />
+      <exit id="eliminator" target="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_QUIT_RACE" />
+    </node>
+
+    <node id="__is_in_race_encounters" state="race_encounters.is_in_race_encounters">
+      <exit id="true" target="unpause_and_exit_to_hud" />
+      <exit id="false" target="_dummy_state" />
+    </node>
+
+    <node id="_dummy_state" state="global.dummy_state" />
+    <node state="ui_screens.transitiontags_clear">
+      <exit target=".exit_quit_event" />
+    </node>
+
+    <node id="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_QUIT_RACE" state="network_matchmaking.fire_leave_current_session" telemetry_reason="-2141191613">
+      <exit target="__is_in_race_encounters" />
+    </node>
+
+    <node id="_get_bucketlist_connectivity" state="global.get_bucketlist_connectivity">
+      <exit id="online" target="quit_or_finish_check_is_rivals" />
+      <exit id="offline" target="quit_or_finish_check_is_rivals" />
+      <exit id="not_active" target="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_QUIT_RACE#1" />
+    </node>
+
+    <node id="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_QUIT_RACE#1" state="network_matchmaking.fire_leave_current_session" telemetry_reason="-2141191613">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="restart_event" state="global.restart_race" />
+    <node state="global.dummy_state" />
+    <node state="ui_screens.transitiontags_clear">
+      <exit target=".exit_from_restart" />
+    </node>
+
+    <node id="return_to_single_player" state="leave_online_session">
+      <entry id="enter" />
+      <entry id="enter_from_diagnostics" />
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="mods_options" state="ui_screens.show_mods_options">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="stats" state="ui_screens.stats">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_marketplace_extras" state="ui_screens.marketplace_extras">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="_marketplace_expansion_pack" state="ui_screens.marketplace_expansion_pack">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="_marketplace_car_pack" state="ui_screens.marketplace_car_pack">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="view_cars" target="_marketplace_car_select.enter" />
+    </node>
+
+    <node id="_marketplace_car_select" state="ui_screens.marketplace_car_select">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="_marketplace_car_pack.enterback" />
+      <exit id="continue" target="_marketplace_car_pack.enterback" />
+    </node>
+
+    <node id="_rivals_flow" state="rivals_flow">
+      <entry id="showcase" />
+      <entry id="festival" />
+      <entry id="festival_message" />
+      <entry id="street_race" />
+      <entry id="monthly" />
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="back_to_my_rivals" target="my_rivals" />
+      <exit id="exit_behind_loading_screen" target="exit_rivals_help" />
+      <exit id="server_error" target="pause_menu.enterback" />
+    </node>
+
+    <node id="my_rivals" state="ui_screens.show_message_center_rivals">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="marketplace_pack_select" target="pause_menu.enterback" />
+      <exit id="rivals_monthly_select" target="_rivals_flow.monthly" />
+      <exit id="rivals_event_select" target="_rivals_flow.festival_message" />
+    </node>
+
+    <node id="_show_club_level_leaderboard" state="ui_screens.show_club_level_leaderboard">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_show_bucket_list_message_center" state="ui_screens.show_bucket_list_message_center">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="return_to_hud" target="unpause_and_exit_to_hud" />
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="mountain_bucket_list" state="bucketlist_mountain_progress_flow">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="exit" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="_show_grandmaster_player_leaderboard" state="ui_screens.show_grandmaster_player_leaderboard">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_show_grandmaster_teams_leaderboard" state="ui_screens.show_grandmaster_teams_leaderboard">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="quick_chat_select" state="ui_screens.show_quick_chat_select">
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="_show_treasure_hunt_menu" state="ui_screens.show_treasure_hunt_menu">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="show_on_map" target="_map_wrapper_in_ui_flow" />
+    </node>
+
+    <node id="_map_wrapper_in_ui_flow" state="map_wrapper_in_ui_flow">
+      <exit id="back" target="_show_treasure_hunt_menu" />
+      <exit id="campaign_screen" target="campaign_screen_from_map" />
+    </node>
+
+    <node id="_festival_pass_flow_from_pause" state="festival_pass_flow_from_pause" pause_cutscene_component_id="pause_cutscene" wheelspin_pause_cutscene_component_id="wheelspin_pause_cutscene" fast_travel_enabled="true">
+      <exit id="exit" target="pause_menu.enterback" />
+      <exit id="exit_to_rivals" target="exit_rivals_help" />
+      <exit id="exit_to_fast_travel" target="exit_whitespace_for_fast_travel" />
+      <exit id="exit_to_freeroam" target=".exit_hud_fade_up" />
+    </node>
+
+    <node id="_show_star_card_car_collection_menu#2" state="ui_screens.show_star_card_car_collection_menu">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="autoshow" target="_new_autoshow" />
+    </node>
+
+    <node id="_show_brick_challenge_flow_with_exit_to_freeroam" state="ui_screens.show_brick_challenge_flow_with_exit_to_freeroam">
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="exit_to_freeroam" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="online_eliminator" state="check_eliminator_upsell_shown" />
+    <node state="telemetry.fire_generic_event" tag="Transition" arg1="PauseMenu" arg2="Eliminator" />
+    <node id="online_eliminator_matchmaking" state="network_matchmaking.fire_start_matchmaking" session_type="Eliminator" public="true" telemetry_context="Pause" configure_session_type_from_track="true">
+      <exit target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="launch_content_upsell" state="pdlc_upsell.show_upsell_from_livetile" upsell_telemetry_id="PauseMenu_Livetile">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="launch_bucketlist_creation_flow" state="bucket_list_blueprint.start_blueprint_create_flow">
+      <entry id="enter" />
+      <entry id="skip_to_settings" />
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="exit_to_freeroam" target=".exit_behind_fade_out" />
+    </node>
+
+    <node id="_show_bucketlist_blueprint_ugc_browser" state="ui_screens.show_bucketlist_blueprint_ugc_browser">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="play_solo" target="_play_ugc_challenge.play_solo" />
+      <exit id="back" target="pause_menu.enterback" />
+      <exit id="play_coop" target="_play_ugc_challenge.play_coop" />
+    </node>
+
+    <node id="_show_rare_car_dealership" state="ui_screens.show_rare_car_dealership">
+      <exit target="pause_menu.enterback" />
+    </node>
+
+    <node id="set_sticky_for_message_center_rivals" state="add_tile_menu_location_sticky" scene_enum="PauseMenuTiled" menu_index="4">
+      <exit target="my_rivals" />
+    </node>
+
+    <node id="set_sticky_for_monthly_rivals" state="add_tile_menu_location_sticky" scene_enum="PauseMenuTiled" menu_index="4" grid_x="10" grid_y="0">
+      <exit target="_rivals_flow.monthly" />
+    </node>
+
+    <node id="set_sticky_for_clubs" state="add_tile_menu_location_sticky" scene_enum="PauseMenuTiled" menu_index="6" />
+    <node state="global.trigger_vo" target="ClubsUnlocked" blockui="true" one_shot="true" />
+    <node state="global.trigger_vo" target="JoinClub" blockui="true" one_shot="true">
+      <exit target="_transitiontags_screenblur#1" />
+    </node>
+
+    <node id="skill_tree_notification" state="ui_screens.show_skill_tree_menu">
+      <exit id="back" target="unpause_and_exit_to_hud" />
+      <exit id="tombola" target="tombola_from_skill_tree_notification.enter" />
+      <exit id="exit_pause" target="unpause_and_exit_to_hud" />
+      <exit id="super_tombola" target="super_tombola_from_skill_tree_notification.enter_super" />
+    </node>
+
+    <node id="tombola_from_skill_tree_notification" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false">
+      <entry id="enter" />
+      <entry id="enter_super" />
+      <exit id="back" target="skill_tree_notification" />
+    </node>
+
+    <node id="super_tombola_from_skill_tree_notification" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false">
+      <entry id="enter_super" />
+      <entry id="enter" />
+      <exit id="back" target="skill_tree_notification" />
+    </node>
+
+    <node id="set_sticky_for_mie" state="add_tile_menu_location_sticky" scene_enum="PauseMenuTiled" menu_index="1">
+      <exit target="pause_menu.enter_mie_intro" />
+    </node>
+
+    <node id="show_expansion_one_upsell" state="ui_screens.show_expansion_one_upsell">
+      <exit id="back" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="show_expansion_two_upsell" state="ui_screens.show_expansion_two_upsell">
+      <exit id="back" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="set_sticky_for_forza_events" state="add_tile_menu_location_sticky" scene_enum="PauseMenuTiled" menu_index="1" grid_x="6" grid_y="2">
+      <exit target="forza_events" />
+    </node>
+
+    <!--TOMBOLA FLOW THAT RETURNS STRAIGHT BACK TO FREEROAM
+        <node id="tombola_from_freeroam" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="true">
+        <entry id="enter" />
+        <entry id="enter_super" />
+        <exit id="back" target=".exit_to_hud" />
+        </node>
+        -->
+    <node id="tombola_from_freeroam" state="start_tombola_flow" wheelspin_cutscene_component_id="WheelspinCutsceneComponent" in_car="false">
+      <entry id="enter" />
+      <entry id="enter_super" />
+      <exit id="back" target="pause_menu.enterback" />
+    </node>
+
+    <node id="show_brick_challenge_flow_from_hud" state="ui_screens.show_brick_challenge_flow_with_exit_to_freeroam">
+      <exit id="back" target="unpause_and_exit_to_hud" />
+      <exit id="exit_to_freeroam" target="unpause_and_exit_to_hud" />
+    </node>
+
+    <node id="_setup_player_holding" state="global.setup_player_holding" />
+    <node state="global.add_sticky" name="UICarSetupFromBlueprint" type="bool" data="true">
+      <exit target="unpause_and_exit_behind_loading_screen" />
+    </node>
+  </private_state>
+
+  <private_state id="pause_menu_tiled_flow">
+    <entry id="enter" target="_enable_mixer_snapshot" />
+    <entry id="entertomessagecenter" target="_enable_mixer_snapshot" />
+    <entry id="entertorivalsdeeplink" target="_enable_mixer_snapshot" />
+    <entry id="enter_photo_mode" target="_enable_mixer_snapshot" />
+    <entry id="enter_forcejoin_club_mode" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_skill_tree" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_my_horizon_life" target="_enable_mixer_snapshot" />
+    <entry id="enter_mie_intro" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_expansion_one_upsell" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_expansion_two_upsell" target="_enable_mixer_snapshot" />
+    <entry id="enter_network_diagnostics" target="_enable_mixer_snapshot" />
+    <entry id="enter_forza_events" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_tombola" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_super_tombola" target="_enable_mixer_snapshot" />
+    <entry id="enter_return_to_game" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_brick_challenges" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_bucketlist_challenge_settings" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_super7" target="_enable_mixer_snapshot" />
+    <entry id="enter_show_super7_highstakes" target="_enable_mixer_snapshot" />
+
+    <behavior id="GameControlWrapper" force_take_control="false" allow_failure="true">
+      <transition id="onForceGiveUpControl" target="show_empty_scene" />
+      <transition id="onFailedToTakeControl" target="_wait_for_next_frame" />
+    </behavior>
+
+    <behavior id="SystemSpeechEventWrapper" context="PauseMenu" />
+    <behavior id="SetDialogueContextStateWrapper" context="PauseMenu" />
+    <behavior id="SatNavVoiceEnabledWrapper" enabled="false" />
+    <behavior id="SetPlayerAwayStateWrapper" state="Pause" />
+    <behavior id="RadioEnableDJWrapper" enabled="false" />
+    <behavior id="RadioEnableStingersWrapper" enabled="false" />
+    <behavior id="RadioEnableTrackLoopingWrapper" region="TrackMain" />
+
+    <node id="_enable_mixer_snapshot" state="audio.enable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_in=1,Fade_out=2" />
+
+    <!--We have added a one frame delay before pausing so that the mixer snapshot is applied before we freeze the physics.-->
+    <node state="global.wait_one_frame" />
+    <node state="global.pause_game" />
+    <node state="global.disable_car_control" />
+    <node state="ui_screens.show_empty_scene_and_continue" />
+    <node state="is_whitespace_valid_for_mode">
+      <exit id="yes" target="enter_from_skill_tree" />
+      <exit id="no" target="update_stats" />
+    </node>
+
+    <node id="enter_from_skill_tree" state="global.check_bool" argument="{IsEntry enter_show_skill_tree}">
+      <exit id="true" target="_pause_cinematic_enter" />
+      <exit id="false" target="enter_from_expansion_one_upsell" />
+    </node>
+
+    <node id="_pause_cinematic_enter" state="pause_cinematic_enter" skip_flow="{IsEntry enter_photo_mode}" should_show_pause_menu="false" />
+    <node id="update_stats" state="global.update_player_misc_stats" />
+    <node state="network.is_in_connected_to_server">
+      <exit id="connected_to_lsp" target="_set_ui_context_is_offline#1" />
+      <exit id="not_connected_to_lsp" target="_set_ui_context_is_offline" />
+    </node>
+
+    <node id="_set_ui_context_is_offline#1" state="global.set_ui_context_is_offline" flag_state="false" />
+    <node id="check_messagecenter" state="global.check_bool" argument="{IsEntry entertomessagecenter}">
+      <exit id="true" target="_pause_menu_flow.entertomessagecenter" />
+      <exit id="false" target="_check_bool" />
+    </node>
+
+    <node id="_pause_menu_flow" state="pause_menu_flow">
+      <entry id="enter" />
+      <entry id="entertomessagecenter" />
+      <entry id="entertorivalsdeeplink" />
+      <entry id="enter_photo_mode" />
+      <entry id="enter_forcejoin_club_mode" />
+      <entry id="enter_show_skill_tree" />
+      <entry id="enter_show_my_horizon_life" />
+      <entry id="enter_mie_intro" />
+      <entry id="enter_show_expansion_one_upsell" />
+      <entry id="enter_show_expansion_two_upsell" />
+      <entry id="enter_network_diagnostics" />
+      <entry id="enter_forza_events" />
+      <entry id="enter_show_tombola" />
+      <entry id="enter_show_super_tombola" />
+      <entry id="enter_return_to_game" />
+      <entry id="enter_show_brick_challenges" />
+      <entry id="enter_show_bucketlist_challenge_settings" />
+      <entry id="enter_show_super7" />
+      <entry id="enter_show_super7_highstakes" />
+      <exit id="exit_to_hud" target="show_empty_scene" />
+      <exit id="exit_to_copter" target="_disable_mixer_snapshot#1" />
+      <exit id="exit_behind_loading_screen" target="_pause_menu_exit_common#1" />
+      <exit id="exit_to_mie" target="show_empty_scene" />
+      <exit id="exit_quit_event" target="_show_empty_scene_and_continue" />
+      <exit id="exit_from_restart" target="_black_out" />
+      <exit id="exit_hud_fade_up" target="_show_empty_scene_and_continue#1" />
+      <exit id="exit_behind_fade_out" target="_pause_menu_exit_common#1" />
+    </node>
+
+    <node id="show_empty_scene" state="ui_screens.show_empty_scene_and_continue" />
+    <node state="pause_menu_exit_common" />
+    <node id="_show_hud_and_continue" state="ui_screens.show_hud_and_continue">
+      <exit target=".exit" />
+    </node>
+
+    <node id="_disable_mixer_snapshot#1" state="audio.disable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_in=1,Fade_out=2" />
+    <node state="global.enable_car_control" />
+    <node state="global.unpause_game" />
+    <node id="is_whitespace_enabled_exit" state="global.switch_on_component_bool" component_id="whitespace_control" component_property="PauseWhitespaceEnabled" entity_id="track_global/whitespace">
+      <exit id="true" target="fast_exit_whitespace" />
+      <exit id="false" target="copter_flow" />
+    </node>
+
+    <node id="fast_exit_whitespace" state="pause_cinematic_exit" transition_out="false" />
+    <node id="copter_flow" state="global.copter_flow">
+      <exit target="_show_hud_and_continue" />
+    </node>
+
+    <node id="_pause_menu_exit_common#1" state="pause_menu_exit_common">
+      <exit target=".exit" />
+    </node>
+
+    <node id="_show_empty_scene_and_continue" state="ui_screens.show_empty_scene_and_continue" />
+    <node state="super7.super7_rate_flow" />
+    <node state="super7.super7_return_flow" />
+    <node state="global.black_out" />
+    <node state="pause_menu_exit_common">
+      <exit target=".exit" />
+    </node>
+
+    <node id="_black_out" state="global.black_out">
+      <exit target="_pause_menu_exit_common#1" />
+    </node>
+
+    <node id="_show_empty_scene_and_continue#1" state="ui_screens.show_empty_scene_and_continue" />
+    <node state="pause_menu_exit_common" />
+    <node state="global.fade_in_fast" />
+    <node state="ui_screens.show_hud_and_continue">
+      <exit target=".exit" />
+    </node>
+
+    <node id="_check_bool" state="global.check_bool" argument="{IsEntry enter_show_tombola}">
+      <exit id="true" target="_pause_menu_flow.enter_show_tombola" />
+      <exit id="false" target="_check_bool#1" />
+    </node>
+
+    <node id="_check_bool#1" state="global.check_bool" argument="{IsEntry enter_show_super_tombola}">
+      <exit id="true" target="_pause_menu_flow.enter_show_super_tombola" />
+      <exit id="false" target="check_photomode" />
+    </node>
+
+    <node id="check_photomode" state="global.check_bool" argument="{IsEntry enter_photo_mode}">
+      <exit id="true" target="_pause_menu_flow.enter_photo_mode" />
+      <exit id="false" target="check_joinclub" />
+    </node>
+
+    <node id="check_joinclub" state="global.check_bool" argument="{IsEntry enter_forcejoin_club_mode}">
+      <exit id="true" target="_pause_menu_flow.enter_forcejoin_club_mode" />
+      <exit id="false" target="check_skilltree" />
+    </node>
+
+    <node id="check_skilltree" state="global.check_bool" argument="{IsEntry enter_show_skill_tree}">
+      <exit id="true" target="_pause_menu_flow.enter_show_skill_tree" />
+      <exit id="false" target="check_my_horizon_life" />
+    </node>
+
+    <node id="check_my_horizon_life" state="global.check_bool" argument="{IsEntry enter_show_my_horizon_life}">
+      <exit id="true" target="_pause_menu_flow.enter_show_my_horizon_life" />
+      <exit id="false" target="check_mie" />
+    </node>
+
+    <node id="check_mie" state="global.check_bool" argument="{IsEntry enter_mie_intro}">
+      <exit id="true" target="_clear_sticky" />
+      <exit id="false" target="check_super7" />
+    </node>
+
+    <node id="_clear_sticky" state="global.clear_sticky" name="PauseShowMultiplayerIE" />
+    <node state="ui_screens.show_empty_scene_and_continue" />
+    <node state="global.fade_out" time=".33" />
+    <node state="global.wait_for_time" time="1" />
+    <node state="set_multiplayer_unlocked_for_ie" />
+    <node state="initial_experience.apply_feature_state_to_game" />
+    <node state="global.save_profile_async" />
+    <node state="global.setup_and_play_video_no_snapshot" video_path="Media\UI\Videos\Multiplayer_Intro.bk2" skippable="false" show_load_spinner_on_video_complete="true">
+      <exit id="finished" target="_pause_menu_flow.enter_mie_intro" />
+      <exit id="skipped" target="_pause_menu_flow.enter_mie_intro" />
+    </node>
+
+    <node id="check_super7" state="global.check_bool" argument="{IsEntry enter_show_super7}">
+      <exit id="true" target="_pause_menu_flow.enter_show_super7" />
+      <exit id="false" target="check_super7_highstakes" />
+    </node>
+
+    <node id="check_super7_highstakes" state="global.check_bool" argument="{IsEntry enter_show_super7_highstakes}">
+      <exit id="true" target="_pause_menu_flow.enter_show_super7_highstakes" />
+      <exit id="false" target="check_network_diagnostics" />
+    </node>
+
+    <node id="check_network_diagnostics" state="global.check_bool" argument="{IsEntry enter_network_diagnostics}">
+      <exit id="true" target="_pause_menu_flow.enter_network_diagnostics" />
+      <exit id="false" target="check_rivals_deeplink" />
+    </node>
+
+    <node id="check_rivals_deeplink" state="global.check_bool" argument="{IsEntry entertorivalsdeeplink}">
+      <exit id="true" target="_pause_menu_flow.entertorivalsdeeplink" />
+      <exit id="false" target="check_expansion_one_upsell" />
+    </node>
+
+    <node id="check_expansion_one_upsell" state="global.check_bool" argument="{IsEntry enter_show_expansion_one_upsell}">
+      <exit id="true" target="_pause_menu_flow.enter_show_expansion_one_upsell" />
+      <exit id="false" target="check_expansion_two_upsell" />
+    </node>
+
+    <node id="check_expansion_two_upsell" state="global.check_bool" argument="{IsEntry enter_show_expansion_two_upsell}">
+      <exit id="true" target="_pause_menu_flow.enter_show_expansion_two_upsell" />
+      <exit id="false" target="check_forza_events" />
+    </node>
+
+    <node id="check_forza_events" state="global.check_bool" argument="{IsEntry enter_forza_events}">
+      <exit id="true" target="_pause_menu_flow.enter_forza_events" />
+      <exit id="false" target="check_return_to_game" />
+    </node>
+
+    <node id="check_return_to_game" state="global.check_bool" argument="{IsEntry enter_return_to_game}">
+      <exit id="true" target="_pause_menu_flow.enter_return_to_game" />
+      <exit id="false" target="check_show_brick_challenges" />
+    </node>
+
+    <node id="check_show_brick_challenges" state="global.check_bool" argument="{IsEntry enter_show_brick_challenges}">
+      <exit id="true" target="_pause_menu_flow.enter_show_brick_challenges" />
+      <exit id="false" target="check_show_bucketlist_challenge_settings" />
+    </node>
+
+    <node id="check_show_bucketlist_challenge_settings" state="global.check_bool" argument="{IsEntry enter_show_bucketlist_challenge_settings}">
+      <exit id="true" target="_pause_menu_flow.enter_show_bucketlist_challenge_settings" />
+      <exit id="false" target="_pause_menu_flow.enter" />
+    </node>
+
+    <node id="_set_ui_context_is_offline" state="global.set_ui_context_is_offline" flag_state="true">
+      <exit target="check_messagecenter" />
+    </node>
+
+    <node id="enter_from_expansion_one_upsell" state="global.check_bool" argument="{IsEntry enter_show_expansion_one_upsell}">
+      <exit id="true" target="_pause_cinematic_enter" />
+      <exit id="false" target="enter_from_expansion_two_upsell" />
+    </node>
+
+    <node id="enter_from_expansion_two_upsell" state="global.check_bool" argument="{IsEntry enter_show_expansion_two_upsell}">
+      <exit id="true" target="_pause_cinematic_enter" />
+      <exit id="false" target="enter_from_brick_challenges" />
+    </node>
+
+    <node id="enter_from_brick_challenges" state="global.check_bool" argument="{IsEntry enter_show_brick_challenges}">
+      <exit id="true" target="_pause_cinematic_enter" />
+      <exit id="false" target="pause_enter" />
+    </node>
+
+    <node id="pause_enter" state="pause_cinematic_enter" skip_flow="{IsEntry enter_photo_mode}" should_show_pause_menu="true">
+      <exit target="update_stats" />
+    </node>
+
+    <node id="_wait_for_next_frame" state="global.wait_for_next_frame" />
+  </private_state>
+
+  <private_state id="should_show_ugc_rating_popup">
+    <entry target="." />
+    <exit id="yes" />
+    <exit id="no" />
+
+    <behavior id="ComponentMethodCallBoolSwitch" entity_id="global/ugc_tracker" full_id="true" component_id="ugc_tracker" method="ShouldShowRatingPopup">
+      <transition id="true" target=".yes" />
+      <transition id="false" target=".no" />
+    </behavior>
+  </private_state>
+
+  <private_state id="post_race_super7_ugc_rating">
+    <node state="race_flow.return_to_freeroam_whitespace_cutscene" />
+    <node state="ui_screens.show_post_race_ugc_rating" />
+  </private_state>
+
+  <private_state id="notify_motion_blur_of_unpause">
+    <behavior id="NotifyMotionBlurThatAbruptCameraAccelerationIsNotACut" numFrames="5" />
+  </private_state>
+
+  <state id="map_flow">
+    <parameter id="show_hud" type="bool" value="true" />
+    <parameter id="should_inform_network" type="bool" value="false" />
+
+    <behavior id="GameControlWrapper" force_take_control="false" allow_failure="true">
+      <transition id="onForceGiveUpControl" target="_check_bool" />
+      <transition id="onFailedToTakeControl" />
+    </behavior>
+
+    <behavior id="SystemSpeechEventWrapper" context="Map" />
+    <behavior id="SetDialogueContextStateWrapper" context="Map" />
+    <behavior id="EnableSystemReservation" reason="map" />
+    <behavior id="SatNavVoiceEnabledWrapper" enabled="false" />
+    <behavior id="SetPlayerAwayStateWrapper" state="Map" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_check_bool" />
+    </behavior>
+
+    <behavior id="RadioEnableStingersWrapper" enabled="false" />
+    <behavior id="RadioEnableTrackLoopingWrapper" region="TrackMain" />
+    <behavior id="LoadMainMapProfilesWrapper" />
+
+    <node state="treasure_hunt.try_open_treasure_hunt_menu">
+      <exit id="opened" target="broadcast_map_opened" />
+      <exit id="not_opened" target="broadcast_map_opened" />
+    </node>
+
+    <node id="broadcast_map_opened" state="global.broadcast_event" event="MapOpened" />
+    <node state="audio.disable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_in=0.2,Fade_out=0.2" />
+    <node state="audio.enable_mixer_snapshot" snapshot="FLOW_Map" paramList="Fade_in=0,Fade_out=0.5" />
+    <node state="is_whitespace_valid_for_mode">
+      <exit id="yes" target="__set_player_car_physics" />
+      <exit id="no" target="__pause_game" />
+    </node>
+
+    <node id="__set_player_car_physics" state="global.set_player_car_physics" enabled="false" />
+    <node id="__pause_game" state="global.pause_game" />
+    <node state="global.disable_car_control" />
+    <node id="show_map_scene" state="ui_screens.show_map_scene">
+      <exit id="return_to_hud" target="network_notify_reject" />
+      <exit id="intiate_fast_travel" target="network_notify_reject#1" />
+      <exit id="back" target="network_notify_reject" />
+      <exit id="join_activity_event" target="_wait_for_activity_signed_up" />
+      <exit id="campaign_screen" target="campaign_screen_from_map" />
+    </node>
+
+    <node id="network_notify_reject" state="report_activity_response_to_network" inform_network="{should_inform_network}" accept_race="false" />
+    <node id="_check_bool" state="global.check_bool" argument="{show_hud}">
+      <exit id="true" target="show_hud" />
+      <exit id="false" target="_enable_car_control" />
+    </node>
+
+    <node id="show_hud" state="ui_screens.show_hud_and_continue" />
+    <node id="_enable_car_control" state="global.enable_car_control" />
+    <node state="global.unpause_game" />
+    <node state="global.set_player_car_physics" enabled="true" />
+    <node state="notify_motion_blur_of_unpause" />
+    <node state="audio.disable_mixer_snapshot" snapshot="FLOW_Map" paramList="Fade_in=0.2,Fade_out=0.5">
+      <exit target=".exit" />
+    </node>
+
+    <node id="network_notify_reject#1" state="report_activity_response_to_network" inform_network="{should_inform_network}" accept_race="false" />
+    <node state="fast_travel.fast_travel_with_map_unload_delay">
+      <exit target="_check_bool" />
+    </node>
+
+    <node id="_wait_for_activity_signed_up" state="wait_for_activity_signed_up" timeout="5" />
+    <node state="ui_screens.show_empty_scene_and_continue">
+      <exit target="_enable_car_control" />
+    </node>
+
+    <node id="campaign_screen_from_map" state="ui_screens.campaign_screen_from_map">
+      <exit id="to_my_horizon_life" target="_my_horizon_life_flow" />
+      <exit id="to_brick_challenges" target="brick_challenges_from_map" />
+    </node>
+
+    <node id="_my_horizon_life_flow" state="horizon_life.my_horizon_life_flow">
+      <exit id="show_map" target="show_map_scene" />
+      <exit id="back" target="show_map_scene" />
+    </node>
+
+    <node id="brick_challenges_from_map" state="ui_screens.show_brick_challenge_flow_with_exit_to_freeroam">
+      <exit id="back" target="show_map_scene" />
+      <exit id="exit_to_freeroam" target="_check_bool" />
+    </node>
+  </state>
+
+  <private_state id="report_activity_response_to_network">
+    <parameter id="inform_network" type="bool" value="false" />
+    <parameter id="accept_race" type="bool" value="false" />
+
+    <node id="should_inform_network" state="global.check_bool" argument="{inform_network}">
+      <exit id="true" target="_check_bool" />
+      <exit id="false" target=".exit" />
+    </node>
+
+    <node id="_check_bool" state="global.check_bool" argument="{accept_race}">
+      <exit id="true" target="inform_accept_race" />
+      <exit id="false" target="_is_horizon_story_signup_event" />
+    </node>
+
+    <node id="inform_accept_race" state="network_freeroam.accept_race">
+      <exit target=".exit" />
+    </node>
+
+    <node id="_is_horizon_story_signup_event" state="bucket_list_activation.is_horizon_story_signup_event">
+      <exit id="true" target="_decline_story_event" />
+      <exit id="false" target="inform_reject_race" />
+    </node>
+
+    <node id="_decline_story_event" state="bucket_list_activation.decline_story_event">
+      <exit target=".exit" />
+    </node>
+
+    <node id="inform_reject_race" state="network_freeroam.decline_race" />
+  </private_state>
+
+  <private_state id="show_telemetry_flow">
+    <behavior id="GameControlWrapper" force_take_control="false" allow_failure="true">
+      <transition id="onForceGiveUpControl" />
+      <transition id="onFailedToTakeControl" />
+    </behavior>
+
+
+    <node state="ui_screens.show_telemetry_and_continue" />
+  </private_state>
+
+  <private_state id="hide_telemetry_flow">
+    <behavior id="GameControlWrapper" force_take_control="false" allow_failure="true">
+      <transition id="onForceGiveUpControl" />
+      <transition id="onFailedToTakeControl" />
+    </behavior>
+
+
+    <node state="ui_screens.show_hud_and_continue" />
+  </private_state>
+
+  <private_state id="radio_left_flow">
+    <behavior id="RadioChangeStation" toggle_direction="Left" is_user_input="true" />
+  </private_state>
+
+  <private_state id="radio_right_flow">
+    <behavior id="RadioChangeStation" toggle_direction="Right" is_user_input="true" />
+  </private_state>
+
+  <private_state id="launch_rivals_flow">
+    <node state="global.activate_rival_launcher_entity" />
+    <node state="global.wait_for_frames" frames="2" />
+  </private_state>
+
+  <private_state id="root">
+    <node id="wait_for_pause" state="wait_for_pause">
+      <exit id="pause" target="_supports_gameplay" />
+      <exit id="mulligan" target="mulligan_flow.enter_offline" />
+      <exit id="photo_mode_on" target="pause_menu_tiled_flow.enter_photo_mode" />
+      <exit id="telemetry_on" target="show_telemetry_flow" />
+      <exit id="telemetry_off" target="hide_telemetry_flow" />
+      <exit id="map" target="map_flow" />
+      <exit id="radio_left" target="radio_left_flow" />
+      <exit id="radio_right" target="radio_right_flow" />
+      <exit id="launch_rivals" target="launch_rivals_flow" />
+      <exit id="messagecenter" target="pause_menu_tiled_flow.entertomessagecenter" />
+      <exit id="rivals_deep_link" target="pause_menu_tiled_flow.entertorivalsdeeplink" />
+      <exit id="forcejoin_club_mode" target="pause_menu_tiled_flow.enter_forcejoin_club_mode" />
+      <exit id="show_skill_tree" target="pause_menu_tiled_flow.enter_show_skill_tree" />
+      <exit id="show_my_horizon_life" target="pause_menu_tiled_flow.enter_show_my_horizon_life" />
+      <exit id="show_mie_intro" target="pause_menu_tiled_flow.enter_mie_intro" />
+      <exit id="show_expansion_one_upsell" target="pause_menu_tiled_flow.enter_show_expansion_one_upsell" />
+      <exit id="show_expansion_two_upsell" target="pause_menu_tiled_flow.enter_show_expansion_two_upsell" />
+      <exit id="show_network_diagnostics" target="pause_menu_tiled_flow.enter_network_diagnostics" />
+      <exit id="show_forza_events_overview" target="pause_menu_tiled_flow.enter_forza_events" />
+      <exit id="mulligan_online" target="mulligan_flow.enter_online" />
+      <exit id="mulligan_online_freeroam" target="mulligan_flow.enter_online_freeroam" />
+      <exit id="virtual_keyboard" target="wait_for_pause" />
+      <exit id="show_tombola" target="pause_menu_tiled_flow.enter_show_tombola" />
+      <exit id="show_super_tombola" target="pause_menu_tiled_flow.enter_show_super_tombola" />
+      <exit id="launch_join_party_season_transition_flow" target="launch_join_party_season_transition_flow" />
+      <exit id="show_brick_challenges" target="pause_menu_tiled_flow.enter_show_brick_challenges" />
+      <exit id="show_immediate_upsell" target="_attempt_immediate_upsell" />
+      <exit id="show_bucketlist_challenge_settings" target="pause_menu_tiled_flow.enter_show_bucketlist_challenge_settings" />
+      <exit id="show_super7" target="pause_menu_tiled_flow.enter_show_super7" />
+      <exit id="show_super7_highstakes" target="pause_menu_tiled_flow.enter_show_super7_highstakes" />
+    </node>
+
+    <node id="_supports_gameplay" state="boot.supports_gameplay">
+      <exit id="yes" target="pause_menu_tiled_flow.enter" />
+      <exit id="no" target="map_flow" />
+    </node>
+
+    <node id="pause_menu_tiled_flow" state="pause_menu_tiled_flow">
+      <entry id="enter" />
+      <entry id="entertomessagecenter" />
+      <entry id="entertorivalsdeeplink" />
+      <entry id="enter_photo_mode" />
+      <entry id="enter_forcejoin_club_mode" />
+      <entry id="enter_show_skill_tree" />
+      <entry id="enter_show_my_horizon_life" />
+      <entry id="enter_mie_intro" />
+      <entry id="enter_show_expansion_one_upsell" />
+      <entry id="enter_show_expansion_two_upsell" />
+      <entry id="enter_network_diagnostics" />
+      <entry id="enter_forza_events" />
+      <entry id="enter_show_tombola" />
+      <entry id="enter_show_super_tombola" />
+      <entry id="enter_return_to_game" />
+      <entry id="enter_show_brick_challenges" />
+      <entry id="enter_show_bucketlist_challenge_settings" />
+      <entry id="enter_show_super7" />
+      <entry id="enter_show_super7_highstakes" />
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="map_flow" state="map_flow">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="mulligan_flow" state="mulligan_flow">
+      <entry id="enter_offline" />
+      <entry id="enter_online" />
+      <entry id="enter_online_freeroam" />
+    </node>
+
+    <node state="global.broadcast_event_with_data" event="CheckHandOfGodTriggerZones" data="false" data_type="bool" />
+    <node state="global.wait_one_frame">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="show_telemetry_flow" state="show_telemetry_flow">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="hide_telemetry_flow" state="hide_telemetry_flow">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="radio_left_flow" state="radio_left_flow">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="radio_right_flow" state="radio_right_flow">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="launch_rivals_flow" state="launch_rivals_flow">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="launch_join_party_season_transition_flow" state="launch_join_party_season_transition_flow">
+      <exit target="wait_for_pause" />
+    </node>
+
+    <node id="_attempt_immediate_upsell" state="pdlc_upsell.attempt_immediate_upsell">
+      <exit target="wait_for_pause" />
+    </node>
+  </private_state>
+
+  <private_state id="launch_join_party_season_transition_flow">
+    <node state="global.consume_sticky" name="LaunchJoinPartySeasonTransitionFlow_AlreadyAdvanced">
+      <exit id="had_sticky" target="already_advanced" />
+      <exit id="no_sticky" target="not_advanced" />
+    </node>
+
+    <node id="already_advanced" state="initial_experience.season_transition_flow" is_joining_party="true" already_advanced="true">
+      <exit target=".exit" />
+    </node>
+
+    <node id="not_advanced" state="initial_experience.season_transition_flow" is_joining_party="true" />
+  </private_state>
+
+  <private_state id="map_wrapper">
+    <exit id="back" />
+    <exit id="initiate_fast_travel" />
+    <exit id="return_to_hud" />
+    <exit id="campaign_screen" />
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_disable_mixer_snapshot#1" />
+    </behavior>
+
+    <behavior id="LoadMainMapProfilesWrapper" />
+
+    <node state="audio.enable_mixer_snapshot" snapshot="FLOW_Map" paramList="Fade_in=0,Fade_out=0" />
+    <node state="ui_screens.show_map_scene">
+      <exit id="return_to_hud" target="_disable_mixer_snapshot#3" />
+      <exit id="intiate_fast_travel" target="_disable_mixer_snapshot#2" />
+      <exit id="back" target="_disable_mixer_snapshot#1" />
+      <exit id="join_activity_event" target="_disable_mixer_snapshot#3" />
+      <exit id="campaign_screen" target="_disable_mixer_snapshot" />
+    </node>
+
+    <node id="_disable_mixer_snapshot#3" state="audio.disable_mixer_snapshot" snapshot="FLOW_Map" paramList="Fade_in=0,Fade_out=0.5">
+      <exit target=".return_to_hud" />
+    </node>
+
+    <node id="_disable_mixer_snapshot#2" state="audio.disable_mixer_snapshot" snapshot="FLOW_Map" paramList="Fade_in=0,Fade_out=1">
+      <exit target=".initiate_fast_travel" />
+    </node>
+
+    <node id="_disable_mixer_snapshot#1" state="audio.disable_mixer_snapshot" snapshot="FLOW_Map" paramList="Fade_in=0,Fade_out=0.5">
+      <exit target=".back" />
+    </node>
+
+    <node id="_disable_mixer_snapshot" state="audio.disable_mixer_snapshot" snapshot="FLOW_Map" paramList="Fade_in=0,Fade_out=0.5">
+      <exit target=".campaign_screen" />
+    </node>
+  </private_state>
+
+  <state id="map_wrapper_in_ui_flow">
+    <exit id="back" />
+    <exit id="campaign_screen" />
+
+    <parameter id="render_mode" type="string" value="WhitespacePause" />
+
+    <behavior id="ClearStickyWrapper" name="IsUIFlowMapContext" />
+    <behavior id="LoadMainMapProfilesWrapper" />
+
+    <node state="global.add_sticky" name="IsUIFlowMapContext" type="bool" data="true" />
+    <node state="map_wrapper">
+      <exit id="return_to_hud" target=".back" />
+      <exit id="initiate_fast_travel" target=".back" />
+      <exit id="back" target=".back" />
+      <exit id="campaign_screen" target=".campaign_screen" />
+    </node>
+  </state>
+
+  <state id="map_wrapper_in_ui_flow_with_fast_travel">
+    <exit id="back" />
+    <exit id="campaign_screen" />
+    <exit id="initiate_fast_travel" />
+
+    <parameter id="render_mode" type="string" value="WhitespacePause" />
+
+    <behavior id="LoadMainMapProfilesWrapper" />
+    <behavior id="ClearStickyWrapper" name="IsUIFlowMapContext" />
+
+    <node state="global.add_sticky" name="IsUIFlowMapContext" type="bool" data="true" />
+    <node state="internal_map_wrapper_with_fast_travel" render_mode="{render_mode}">
+      <exit id="back" target=".back" />
+      <exit id="campaign_screen" target=".campaign_screen" />
+      <exit id="initiate_fast_travel" target=".initiate_fast_travel" />
+    </node>
+  </state>
+
+  <private_state id="internal_map_wrapper_with_fast_travel">
+    <exit id="back" />
+    <exit id="campaign_screen" />
+    <exit id="initiate_fast_travel" />
+
+    <parameter id="render_mode" type="string" value="WhitespacePause" />
+
+    <behavior id="LoadMainMapProfilesWrapper" />
+
+    <node id="add_sticky" state="global.add_sticky" name="ForceAllowMapFastTravel" type="bool" data="true" />
+    <node state="map_wrapper">
+      <exit id="return_to_hud" target="clear_overide_and_back" />
+      <exit id="initiate_fast_travel" target="clear_overide_and_fast_travel" />
+      <exit id="back" target="clear_overide_and_back" />
+      <exit id="campaign_screen" target="clear_overide_and_go_to_campaign_screen" />
+    </node>
+
+    <node id="clear_overide_and_back" state="global.clear_sticky" name="ForceAllowMapFastTravel">
+      <exit target=".back" />
+    </node>
+
+    <node id="clear_overide_and_fast_travel" state="global.clear_sticky" name="ForceAllowMapFastTravel">
+      <exit target=".initiate_fast_travel" />
+    </node>
+
+    <node id="clear_overide_and_go_to_campaign_screen" state="global.clear_sticky" name="ForceAllowMapFastTravel">
+      <exit target=".campaign_screen" />
+    </node>
+  </private_state>
+
+  <private_state id="my_profile_flow">
+    <entry id="enter" target="my_profile.enter" />
+    <entry id="enter_online_options" target="hud_options" />
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+
+
+    <node id="my_profile" state="ui_screens.show_my_profile">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target=".exit" />
+      <exit id="assists" target="assists" />
+      <exit id="hud" target="hud_options" />
+      <exit id="video" target="_transitiontags_clear" />
+      <exit id="audio" target="audio_options" />
+      <exit id="team_credits" target="_enable_mixer_snapshot" />
+      <exit id="name_select" target="_show_player_name_select" />
+      <exit id="character_select" target="my_profile.enter" />
+      <exit id="video_pc" target="_show_video_pc_options.enter" />
+      <exit id="input" target="_show_input_options.enter" />
+      <exit id="quick_chat_select" target="_show_quick_chat_select" />
+      <exit id="stats" target="_stats" />
+      <exit id="language_select" target="_language_select_flow" />
+      <exit id="accessibility" target="_accessibility_settings_flow#2" />
+    </node>
+
+    <node id="assists" state="ui_screens.show_assist_options">
+      <exit id="back" target="my_profile.enterback" />
+    </node>
+
+    <node id="hud_options" state="ui_screens.show_hud_options">
+      <exit id="back" target="did_enter_for_online_options" />
+    </node>
+
+    <node id="did_enter_for_online_options" state="global.check_bool" argument="{IsEntry enter_online_options}">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="my_profile.enterback" />
+    </node>
+
+    <node id="_transitiontags_clear" state="ui_screens.transitiontags_clear">
+      <exit target="video_options.enter" />
+    </node>
+
+    <node id="video_options" state="ui_screens.show_video_options">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="_transitiontags_screenblur#1" />
+      <exit id="accessibility" target="_accessibility_settings_flow" />
+    </node>
+
+    <node id="_transitiontags_screenblur#1" state="ui_screens.transitiontags_screenblur">
+      <exit target="my_profile.enterback" />
+    </node>
+
+    <node id="_accessibility_settings_flow" state="ui_screens.accessibility_settings_flow" flow_source_string="PauseMenuTiled_VideoOptions">
+      <exit target="video_options.enterback" />
+    </node>
+
+    <node id="audio_options" state="ui_screens.show_audio_options">
+      <exit id="back" target="my_profile.enterback" />
+    </node>
+
+    <node id="_enable_mixer_snapshot" state="audio.enable_mixer_snapshot" snapshot="FLOW_Credits" paramList="Fade_In=0,Fade_Out=0" />
+    <node state="audio.disable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_In=0,Fade_Out=1" />
+    <node id="team_credits" state="ui_screens.show_team_credits">
+      <exit id="back" target="_disable_mixer_snapshot#1" />
+    </node>
+
+    <node id="_disable_mixer_snapshot#1" state="audio.disable_mixer_snapshot" snapshot="FLOW_Credits" paramList="Fade_In=0,Fade_Out=0.5" />
+    <node state="audio.enable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_In=0,Fade_Out=0">
+      <exit target="my_profile.enterback" />
+    </node>
+
+    <node id="_show_player_name_select" state="ui_screens.show_player_name_select">
+      <exit id="back" target="my_profile.enterback" />
+      <exit id="confirm" target="my_profile.enterback" />
+    </node>
+
+    <node id="_show_video_pc_options" state="ui_screens.show_video_pc_options">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="my_profile.enterback" />
+      <exit id="apply_settings_and_show_option" target="_wait_for_settings_applied#1" />
+      <exit id="apply_settings_and_go_back" target="_wait_for_settings_applied" />
+      <exit id="accessibility" target="_accessibility_settings_flow#1" />
+    </node>
+
+    <node id="_wait_for_settings_applied#1" state="global.wait_for_settings_applied">
+      <exit target="_show_video_pc_options.enter" />
+    </node>
+
+    <node id="_wait_for_settings_applied" state="global.wait_for_settings_applied">
+      <exit target="my_profile.enterback" />
+    </node>
+
+    <node id="_accessibility_settings_flow#1" state="ui_screens.accessibility_settings_flow" flow_source_string="PauseMenuTiled_PCVideoOptions">
+      <exit target="_show_video_pc_options.enterback" />
+    </node>
+
+    <node id="_show_input_options" state="ui_screens.show_input_options">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="my_profile.enterback" />
+      <exit id="advanced_controller_options" target="_show_advanced_controller_options" />
+    </node>
+
+    <node id="_show_advanced_controller_options" state="ui_screens.show_advanced_controller_options">
+      <exit id="back" target="_show_input_options.enter" />
+      <exit id="controller_options" target="_show_input_options.enterback" />
+    </node>
+
+    <node id="_show_quick_chat_select" state="ui_screens.show_quick_chat_select">
+      <exit id="back" target="my_profile.enterback" />
+    </node>
+
+    <node id="_stats" state="ui_screens.stats">
+      <exit id="back" target="my_profile.enterback" />
+    </node>
+
+    <node id="_language_select_flow" state="ui_screens.language_select_flow">
+      <exit id="back" target="my_profile.enterback" />
+    </node>
+
+    <node id="_accessibility_settings_flow#2" state="ui_screens.accessibility_settings_flow" flow_source_string="PauseOptionsMenu">
+      <exit target="my_profile.enterback" />
+    </node>
+  </private_state>
+
+  <private_state id="pre_rivals_flow">
+    <node state="ui_screens.show_pause_menu_empty_scene_and_continue" />
+    <node state="global.wait_for_frames" frames="5" />
+  </private_state>
+
+  <private_state id="post_rivals_flow">
+    <parameter id="loading_race" type="bool" value="false" />
+
+    <node state="global.check_bool" argument="{loading_race}">
+      <exit id="true" target="unload_rivals_map_resources" />
+      <exit id="false" target="show_empty_pause_scene" />
+    </node>
+
+    <node id="unload_rivals_map_resources" state="rivals_unload_map_resources" />
+    <node state="global.wait_for_frames" frames="5">
+      <exit target=".exit" />
+    </node>
+
+    <node id="show_empty_pause_scene" state="ui_screens.show_pause_menu_empty_scene_and_continue">
+      <exit target="unload_rivals_map_resources" />
+    </node>
+  </private_state>
+
+  <state id="rivals_flow">
+    <entry id="showcase" target="showcase_prepare" />
+    <entry id="festival" target="festival_prepare" />
+    <entry id="festival_message" target="rivals_flow_internal.festival_message" />
+    <entry id="monthly" target="monthly_prepare" />
+    <entry id="street_race" target="street_race_prepare" />
+    <exit id="back" />
+    <exit id="back_to_my_rivals" />
+    <exit id="exit_behind_loading_screen" />
+    <exit id="server_error" />
+
+    <node id="showcase_prepare" state="pre_rivals_flow">
+      <exit target="rivals_flow_internal.showcase" />
+    </node>
+
+    <node id="rivals_flow_internal" state="rivals_flow_internal">
+      <entry id="showcase" />
+      <entry id="festival" />
+      <entry id="festival_message" />
+      <entry id="monthly" />
+      <entry id="street_race" />
+      <exit id="back" target="back_prepare" />
+      <exit id="back_to_my_rivals" target="back_to_my_rivals_prepare" />
+      <exit id="exit_behind_loading_screen" target="exit_behind_loading_screen_prepare" />
+      <exit id="server_error" target="server_error_prepare" />
+    </node>
+
+    <node id="back_prepare" state="post_rivals_flow">
+      <exit target=".back" />
+    </node>
+
+    <node id="back_to_my_rivals_prepare" state="post_rivals_flow">
+      <exit target=".back_to_my_rivals" />
+    </node>
+
+    <node id="exit_behind_loading_screen_prepare" state="post_rivals_flow" loading_race="true">
+      <exit target=".exit_behind_loading_screen" />
+    </node>
+
+    <node id="server_error_prepare" state="post_rivals_flow">
+      <exit target=".server_error" />
+    </node>
+
+    <node id="festival_prepare" state="pre_rivals_flow">
+      <exit target="rivals_flow_internal.festival" />
+    </node>
+
+    <node id="monthly_prepare" state="pre_rivals_flow">
+      <exit target="rivals_flow_internal.monthly" />
+    </node>
+
+    <node id="street_race_prepare" state="pre_rivals_flow">
+      <exit target="rivals_flow_internal.street_race" />
+    </node>
+  </state>
+
+  <state id="rivals_route_select">
+    <entry id="enter" target="_select_rivals_route.enter" />
+    <entry id="enterback" target="empty_in" />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <node id="_select_rivals_route" state="ui_screens.select_rivals_route">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target=".back" />
+      <exit id="continue" target="empty_out" />
+    </node>
+
+    <node id="empty_out" state="ui_screens.show_pause_menu_empty_scene_and_continue">
+      <exit target=".continue" />
+    </node>
+
+    <node id="empty_in" state="ui_screens.show_pause_menu_empty_scene_and_continue">
+      <exit target="_select_rivals_route.enterback" />
+    </node>
+  </state>
+
+  <state id="rivals_event_car_select">
+    <entry target="rivals_event_select.enter" />
+    <exit id="back" />
+    <exit id="server_error" />
+    <exit id="continue" />
+    <exit id="continue_reload_car" />
+
+    <node id="rivals_event_select" state="rivals_event_select">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="continue" target="rivals_car_select" />
+      <exit id="server_error" target=".server_error" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="rivals_car_select" state="rivals_car_select">
+      <exit id="car_reload_required" target=".continue_reload_car" />
+      <exit id="car_reload_not_required" target=".continue" />
+      <exit id="back" target="rivals_event_select.enterback" />
+    </node>
+  </state>
+
+  <state id="rivals_route_event_select">
+    <entry target="rivals_route_select.enter" />
+    <exit id="back" />
+    <exit id="server_error" />
+    <exit id="continue" />
+    <exit id="continue_reload_car" />
+
+    <node id="rivals_route_select" state="rivals_route_select">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="continue" target="rivals_event_select" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="rivals_event_select" state="rivals_event_car_select">
+      <exit id="back" target="rivals_route_select.enterback" />
+      <exit id="server_error" target=".server_error" />
+      <exit id="continue" target=".continue" />
+      <exit id="continue_reload_car" target=".continue_reload_car" />
+    </node>
+  </state>
+
+  <state id="rivals_discipline_route_event_select">
+    <entry target="rivals_discipline_select.enter" />
+    <exit id="back" />
+    <exit id="server_error" />
+    <exit id="continue" />
+    <exit id="continue_reload_car" />
+
+    <node id="rivals_discipline_select" state="ui_screens.select_rivals_discipline">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="continue" target="rivals_route_event_select" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="rivals_route_event_select" state="rivals_route_event_select">
+      <exit id="back" target="rivals_discipline_select.enterback" />
+      <exit id="server_error" target=".server_error" />
+      <exit id="continue" target=".continue" />
+      <exit id="continue_reload_car" target=".continue_reload_car" />
+    </node>
+  </state>
+
+  <private_state id="rivals_flow_internal">
+    <entry id="showcase" target="set_event_type_showcase" />
+    <entry id="festival" target="setup_map_festival" />
+    <entry id="festival_message" target="setup_map_no_route_select" />
+    <entry id="monthly" target="setup_map_monthly" />
+    <entry id="street_race" target="set_race_mode_street" />
+    <exit id="back" />
+    <exit id="back_to_my_rivals" />
+    <exit id="exit_behind_loading_screen" />
+    <exit id="server_error" />
+
+    <behavior id="AddSticky" name="BlockUGCRaceFlow" type="bool" data="true" />
+    <behavior id="ClearStickyWrapper" name="BlockUGCRaceFlow" />
+
+    <!--Ensures car restrictions are cleared when exiting this flow-->
+    <behavior id="CarRestrictionsWrapper" />
+    <behavior id="EntityAddWrapper" template="other_track_world_map" name="rivals_other_track_map" entity_group="root/global" />
+    <behavior id="MapProfileResourceLoader" profile_type="Rivals" load_resources_on_enter="true" unload_resources_on_exit="false" />
+    <behavior id="MapProfileResourceLoader" profile_type="Thumbnail" load_resources_on_enter="true" unload_resources_on_exit="false" />
+    <behavior id="ClearStickyWrapper" name="RivalsTrackName" />
+    <behavior id="ClearStickyWrapper" name="RivalsEventType" />
+    <behavior id="ClearStickyWrapper" name="RivalsRaceDiscipline" />
+    <behavior id="ClearStickyWrapper" name="RivalsRaceMode" />
+    <behavior id="ClearStickyWrapper" name="RivalsEventEntries" />
+    <behavior id="ClearStickyWrapper" name="RivalsLeaderboardInit" />
+    <behavior id="ClearStickyWrapper" name="RivalsMessageInit" />
+    <behavior id="ComponentMethodCallWrapper" entity_id="open_world" component_id="map_provider" enter_method="HideWorldOnMap" exit_method="UnhideWorldOnMap" />
+    <behavior id="ClearStickyWrapper" name="RivalsRouteSelectSelectedItem" />
+
+    <node id="set_event_type_showcase" state="global.add_sticky" name="RivalsEventType" type="Career::EventType" data="Showcase" />
+    <node id="broadcast_enter_showcase" state="global.broadcast_event" event="RivalsEnterShowcaseSelect" />
+    <node id="setup_map_no_route_select" state="setup_rivals_map_for_current_track" />
+    <node id="rivals_event_select_no_route_select" state="rivals_event_car_select">
+      <exit id="continue" target="prepare_to_launch_rivals_event_without_reload" />
+      <exit id="server_error" target=".server_error" />
+      <exit id="continue_reload_car" target="prepare_to_launch_rivals_event_with_reload" />
+      <exit id="back" target="show_pause_menu_empty_scene_and_continue_back_to_my_rivals" />
+    </node>
+
+    <node id="prepare_to_launch_rivals_event_without_reload" state="prepare_to_launch_rivals_event_without_reload">
+      <exit target=".exit_behind_loading_screen" />
+    </node>
+
+    <node id="prepare_to_launch_rivals_event_with_reload" state="prepare_to_launch_rivals_event_with_reload" from_activation_point="false">
+      <exit target=".exit_behind_loading_screen" />
+    </node>
+
+    <node id="show_pause_menu_empty_scene_and_continue_back_to_my_rivals" state="ui_screens.show_pause_menu_empty_scene_and_continue" />
+    <node state="global.is_rivals_from_message">
+      <exit id="yes" target=".back_to_my_rivals" />
+      <exit id="no" target=".back" />
+    </node>
+
+    <node id="setup_map_festival" state="setup_rivals_map_for_current_track" />
+    <node state="rivals_discipline_route_event_select">
+      <exit id="continue" target="prepare_to_launch_rivals_event_without_reload" />
+      <exit id="server_error" target=".server_error" />
+      <exit id="continue_reload_car" target="prepare_to_launch_rivals_event_with_reload" />
+      <exit id="back" target="show_pause_menu_empty_scene_and_continue_back_to_my_rivals" />
+    </node>
+
+    <node id="setup_map_monthly" state="setup_rivals_map_for_current_track">
+      <exit target="_rivals_monthly_select.enter" />
+    </node>
+
+    <node id="_rivals_monthly_select" state="rivals_monthly_select">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="continue" target="rivals_car_select_monthly" />
+      <exit id="server_error" target=".server_error" />
+      <exit id="back" target="show_pause_menu_empty_scene_and_continue_back_to_my_rivals" />
+    </node>
+
+    <node id="rivals_car_select_monthly" state="rivals_car_select">
+      <exit id="car_reload_required" target="prepare_to_launch_rivals_event_with_reload" />
+      <exit id="car_reload_not_required" target="prepare_to_launch_rivals_event_without_reload" />
+      <exit id="back" target="_rivals_monthly_select.enterback" />
+    </node>
+
+    <node id="set_race_mode_street" state="global.add_sticky" name="RivalsRaceMode" type="Career::RaceMode" data="StreetRace" />
+    <node id="broadcast_enter_street" state="global.broadcast_event" event="RivalsEnterStreetRaceSelect" />
+    <node state="setup_rivals_map_for_current_track" />
+    <node state="rivals_route_event_select">
+      <exit id="continue" target="prepare_to_launch_rivals_event_without_reload" />
+      <exit id="server_error" target=".server_error" />
+      <exit id="continue_reload_car" target="prepare_to_launch_rivals_event_with_reload" />
+      <exit id="back" target="show_pause_menu_empty_scene_and_continue_back_to_my_rivals" />
+    </node>
+  </private_state>
+
+  <state id="rivals_event_select">
+    <entry id="enter" target="_select_rivals_event.enter" />
+    <entry id="enterback" target="_select_rivals_event.enterback" />
+    <exit id="continue" />
+    <exit id="server_error" />
+    <exit id="back" />
+
+    <behavior id="ModuleMethodCall" module_id="RivalsModule" method="ClearEvent" />
+
+    <node id="_select_rivals_event" state="ui_screens.select_rivals_event">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target=".back" />
+      <exit id="continue" target=".continue" />
+      <exit id="change_rival" target="_show_rivals_leaderboard" />
+      <exit id="server_error" target=".server_error" />
+    </node>
+
+    <node id="_show_rivals_leaderboard" state="ui_screens.show_rivals_leaderboard">
+      <exit id="back" target="_select_rivals_event.enterback" />
+    </node>
+  </state>
+
+  <private_state id="rivals_monthly_select">
+    <entry id="enter" target="_monthly_rivals.enter" />
+    <entry id="enterback" target="_leave_rivals_event" />
+    <exit id="continue" />
+    <exit id="server_error" />
+    <exit id="back" />
+
+    <behavior id="ClearStickyWrapper" name="RivalsLeaderboardInit" />
+
+    <node id="_monthly_rivals" state="ui_screens.monthly_rivals">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target=".back" />
+      <exit id="continue" target=".continue" />
+      <exit id="change_rival" target="_show_rivals_leaderboard" />
+      <exit id="server_error" target=".server_error" />
+    </node>
+
+    <node id="_show_rivals_leaderboard" state="ui_screens.show_rivals_leaderboard">
+      <exit id="back" target="_monthly_rivals.enterback" />
+    </node>
+
+    <node id="_leave_rivals_event" state="global.leave_rivals_event">
+      <exit target="_monthly_rivals.enterback" />
+    </node>
+  </private_state>
+
+  <state id="rivals_car_select">
+    <exit id="car_reload_required" />
+    <exit id="car_reload_not_required" />
+    <exit id="back" />
+
+    <node state="global.store_pre_rivals_garage_car" />
+    <node state="race_flow.is_car_forced_for_race">
+      <exit id="yes" target="_force_car_for_race" />
+      <exit id="no" target="_car_select_rivals_garage.enter" />
+    </node>
+
+    <node id="_force_car_for_race" state="race_flow.force_car_for_race">
+      <exit target=".car_reload_required" />
+    </node>
+
+    <node id="_car_select_rivals_garage" state="ui_screens.car_select_rivals_garage">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="change_car" target=".car_reload_required" />
+      <exit id="rent_car" target="_car_select_rivals_rental.enter" />
+      <exit id="use_current_car" target=".car_reload_not_required" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="_car_select_rivals_rental" state="ui_screens.car_select_rivals_rental">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="use_rental_car" target=".car_reload_required" />
+      <exit id="back" target="_car_select_rivals_garage.enterback" />
+    </node>
+  </state>
+
+  <state id="prepare_to_launch_rivals_event_with_reload">
+    <parameter id="from_activation_point" type="bool" />
+
+    <behavior id="ModuleMethodCall" module_id="RivalsModule" method="EnterRivalsEvent" />
+
+    <node state="global.broadcast_event" event="AbortAllAmbientGameplay" />
+    <node state="ui_screens.show_empty_scene_and_continue" />
+    <node state="race_trigger_activation.prepare_for_solo" set_current_races="false" life_block_reason="rivals" />
+    <node state="global.check_bool" argument="{from_activation_point}">
+      <exit id="true" target="unpause_radio" />
+      <exit id="false" target="exit_pause_cinematic" />
+    </node>
+
+    <node id="unpause_radio" state="global.unpause_radio" />
+    <node state="global.setup_player_holding" />
+    <node state="global.check_bool" argument="{from_activation_point}">
+      <exit id="true" target="begin_player_holding_from_activation_point" />
+      <exit id="false" target="begin_player_holding" />
+    </node>
+
+    <node id="begin_player_holding_from_activation_point" state="global.begin_player_holding" post_fade_state="race_trigger_activation.stop_activation_cutscene" />
+    <node id="_rivals_unload_map_resources" state="rivals_unload_map_resources" />
+    <node state="global.store_car_position" />
+    <node state="global.unload_player_car" />
+    <node state="global.load_player_car" />
+    <node state="global.set_universe_to_private" />
+    <node state="global.restore_car_position" />
+    <node state="global.set_race_connectivity_offline" />
+    <node state="global.wait_for_get_rival" />
+    <node state="global.download_rivals_ghost" />
+    <node state="global.request_launch_rivals_event_from_menu">
+      <exit target=".exit" />
+    </node>
+
+    <node id="begin_player_holding" state="global.begin_player_holding">
+      <exit target="_rivals_unload_map_resources" />
+    </node>
+
+    <node id="exit_pause_cinematic" state="pause_cinematic_exit">
+      <exit target="unpause_radio" />
+    </node>
+  </state>
+
+  <state id="prepare_to_launch_rivals_event_without_reload">
+    <parameter id="fade_out" type="bool" value="false" />
+
+    <behavior id="ModuleMethodCall" module_id="RivalsModule" method="EnterRivalsEvent" />
+
+    <node state="global.broadcast_event" event="AbortAllAmbientGameplay" />
+    <node state="ui_screens.show_empty_scene_and_continue" />
+    <node state="race_trigger_activation.prepare_for_solo" set_current_races="false" life_block_reason="rivals" />
+    <node state="rivals_unload_map_resources" />
+    <node state="global.unpause_radio" />
+    <node state="global.check_bool" argument="{fade_out}">
+      <exit id="true" target="_fade_out_fast" />
+      <exit id="false" target="__set_race_connectivity_offline" />
+    </node>
+
+    <node id="_fade_out_fast" state="global.fade_out_fast" />
+    <node id="__set_race_connectivity_offline" state="global.set_race_connectivity_offline" />
+    <node state="global.wait_for_get_rival" />
+    <node state="global.download_rivals_ghost" />
+    <node state="global.request_launch_rivals_event_from_menu" />
+  </state>
+
+  <private_state id="setup_rivals_map">
+    <parameter id="track_name" type="string" />
+
+    <behavior id="SetStateParameterFromUISticky" parameter_to_set="track_name" sticky_name="RivalsTrackName" />
+
+    <node state="global.wait_for_entity_add_queue" />
+    <node id="load_nav_world_for_track" state="global.component_method_call" component_id="nav_world" method="LoadOpenWorldForTrack" entity_id="rivals_other_track_map" argument="{track_name}" />
+  </private_state>
+
+  <private_state id="setup_rivals_map_for_current_track">
+    <node state="global.has_sticky" name="RivalsTrackName">
+      <exit id="true" target="_setup_rivals_map" />
+      <exit id="false" target="set_default_rivals_trackname_sticky" />
+    </node>
+
+    <node id="_setup_rivals_map" state="setup_rivals_map" track_name="{TrackStringProperty RivalsTrackName}">
+      <exit target=".exit" />
+    </node>
+
+    <node id="set_default_rivals_trackname_sticky" state="global.add_sticky" name="RivalsTrackName" type="string" data="UK">
+      <exit target="_setup_rivals_map" />
+    </node>
+  </private_state>
+
+  <private_state id="ugc_blueprints_flow">
+    <entry target="show_blueprints.enter" />
+    <exit id="back" />
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+
+
+    <!--Code behind for the scene handles starting the UGC race flow-->
+    <node id="show_blueprints" state="ui_screens.show_campaign_blueprint_select_pause_menu">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target=".back" />
+      <exit id="exit" target=".back" />
+      <exit id="default_setup_selected" target=".back" />
+      <exit id="blueprint_setup_selected" target=".back" />
+      <exit id="community_setup_selected" target=".back" />
+      <exit id="local_player_setup_selected" target=".back" />
+      <exit id="view_eligible_cars" target=".back" />
+      <exit id="champions_series_setup_selected" target=".back" />
+      <exit id="seasonal_event_setup_selected" target=".back" />
+    </node>
+  </private_state>
+
+  <private_state id="bucketlist_progress_flow">
+    <exit id="back" />
+    <exit id="exit" />
+
+    <node state="bucketlist_australia_progress_flow">
+      <exit id="back" target=".back" />
+      <exit id="exit" target=".exit" />
+    </node>
+  </private_state>
+
+  <private_state id="bucketlist_australia_progress_flow">
+    <entry target="_show_australia_bucketlist_challenges.enter" />
+    <exit id="back" />
+    <exit id="exit" />
+
+    <node id="_show_australia_bucketlist_challenges" state="ui_screens.show_australia_bucketlist_challenges">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target=".back" />
+      <exit id="return_to_hud" target=".exit" />
+      <exit id="leaderboard" target="_show_bucket_list_leaderboard" />
+    </node>
+
+    <node id="_show_bucket_list_leaderboard" state="ui_screens.show_bucket_list_leaderboard">
+      <exit id="back" target="_show_australia_bucketlist_challenges.enterback" />
+    </node>
+  </private_state>
+
+  <private_state id="bucketlist_mountain_progress_flow">
+    <entry target="_show_mountain_bucketlist_challenges.enter" />
+    <exit id="back" />
+    <exit id="exit" />
+
+    <node id="_show_mountain_bucketlist_challenges" state="ui_screens.show_mountain_bucketlist_challenges">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target=".back" />
+      <exit id="return_to_hud" target=".exit" />
+      <exit id="leaderboard" target="_show_bucket_list_leaderboard" />
+    </node>
+
+    <node id="_show_bucket_list_leaderboard" state="ui_screens.show_bucket_list_leaderboard">
+      <exit id="back" target="_show_mountain_bucketlist_challenges.enterback" />
+    </node>
+  </private_state>
+
+  <private_state id="leave_online_session">
+    <entry id="enter" target="__set_horizon_life_connection_preference_offline" />
+    <entry id="enter_from_diagnostics" target="_set_horizon_life_connection_preference_offline_not_persistent" />
+
+    <node id="__set_horizon_life_connection_preference_offline" state="network.set_horizon_life_connection_preference_offline" />
+    <node id="_clear_pending_matchmaking_request" state="network.clear_pending_matchmaking_request" />
+    <node state="network_party.switch_on_party_state">
+      <exit id="yes" target="_leave_game_party" />
+      <exit id="no" target="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_GO_TO_SOLO" />
+      <exit id="creating" target="_leave_game_party" />
+      <exit id="leaving" target="_leave_game_party" />
+    </node>
+
+    <node id="_leave_game_party" state="network_party.leave_game_party" />
+    <node id="disconnect_NERD_E_CONNECTION_CLOSED_PAUSE_GO_TO_SOLO" state="network_matchmaking.fire_leave_current_session" telemetry_reason="-2141191612">
+      <exit target=".exit" />
+    </node>
+
+    <node id="_set_horizon_life_connection_preference_offline_not_persistent" state="network.set_horizon_life_connection_preference_offline_not_persistent">
+      <exit target="_clear_pending_matchmaking_request" />
+    </node>
+  </private_state>
+
+  <state id="add_tile_menu_location_sticky">
+    <parameter id="scene_enum" type="string" />
+    <parameter id="menu_index" type="int" />
+    <parameter id="grid_x" type="int" value="0" />
+    <parameter id="grid_y" type="int" value="0" />
+
+    <behavior id="AddTileMenuLocationSticky" scene_enum="{scene_enum}" menu_index="{menu_index}" grid_x="{grid_x}" grid_y="{grid_y}" />
+  </state>
+
+  <private_state id="set_multiplayer_unlocked_for_ie">
+    <behavior id="SetIEFlag" flag="IntroducedMultiplayer" set="true" />
+    <behavior id="SetIEFlag" flag="IntroducedRivals" set="true" />
+  </private_state>
+
+  <state id="show_forza_hub_rewards">
+    <node state="global.launch_forza_hub" should_mark_rewards_messages_as_read_in_message_center="true" forza_hub_open_type="PauseMenu">
+      <exit id="not_installed" target=".exit" />
+      <exit id="launched" target=".exit" />
+    </node>
+  </state>
+
+  <state id="trigger_festival_site_activation">
+    <exit id="success" />
+
+    <node id="__trigger_festival_site_activation" state="{TrackStateProperty TriggerFestivalSiteActivationState}" />
+    <node state="global.block_pause_entry" pause_tag="deeplink_to_destination_menu">
+      <exit target=".success" />
+    </node>
+  </state>
+
+  <private_state id="new_autoshow">
+    <exit id="exit_to_loading" />
+
+    <node state="trigger_festival_site_activation">
+      <exit id="success" target=".exit_to_loading" />
+    </node>
+  </private_state>
+
+  <state id="rivals_unload_map_resources">
+    <node state="global.map_profile_unload_resources" profile_type="Rivals" />
+    <node state="global.map_profile_unload_resources" profile_type="Thumbnail" />
+  </state>
+
+  <state id="rivals_load_map_resources">
+    <node id="load_map_isolated" state="global.map_profile_load_resources" profile_type="Rivals" />
+    <node id="load_route_isolated" state="global.map_profile_load_resources" profile_type="Thumbnail" />
+  </state>
+
+  <private_state id="deliver_car_to_player">
+    <node state="fast_travel.fast_travel_with_map_unload_delay" reload_player_car="true" restore_satnav="true" cutscene_outro_component_id="deliver_car_cutscene" loading_text="LoadingMessages.IDS_CarDelivery" />
+    <node state="global.reset_player_car_in_place" />
+    <node state="global.broadcast_event" event="PlayerCarDelivered" />
+  </private_state>
+
+  <state id="pause_cinematic_enter">
+    <parameter id="should_show_pause_menu" type="bool" value="true" />
+    <parameter id="skip_flow" type="bool" value="false" />
+    <parameter id="pause_cutscene_component_id" type="string" value="pause_cutscene" />
+
+    <behavior id="ClearStickyWrapper" name="PreventPlayIntro" />
+
+    <node id="should_skip_flow" state="global.check_bool" argument="{skip_flow}">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="load_cutscene" />
+    </node>
+
+    <node id="load_cutscene" state="global.load_cutscene" cutscene_component_id="{pause_cutscene_component_id}" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.check_bool" argument="{should_show_pause_menu}">
+      <exit id="true" target="__prepare_pause_menu_for_show" />
+      <exit id="false" target="__wait_for_cutscene_loaded" />
+    </node>
+
+    <node id="__prepare_pause_menu_for_show" state="ui_screens.prepare_pause_menu_for_show" />
+    <node id="__wait_for_cutscene_loaded" state="global.wait_for_cutscene_loaded" cutscene_component_id="{pause_cutscene_component_id}" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.prepare_and_play_cutscene" cutscene_component_id="{pause_cutscene_component_id}" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.set_player_car_physics" enabled="false" />
+    <node state="network.set_player_held_flag" isPlayerHeld="true" reason="pause" />
+    <node state="network.set_player_fade_flag" isFadingIn="false" reason="pause" />
+    <node state="global.broadcast_event" event="PauseWhitespaceEntered" />
+    <node state="wait_for_whitespace_and_pause_menu" />
+  </state>
+
+  <private_state id="show_pause_menu_wait">
+    <parameter id="wait" type="float" value="0" />
+
+    <behavior id="SetStateParameterFromComponentProperty" entity_id="track_global/whitespace" component_id="whitespace_control" component_property="ShowPauseMenuWait" parameter_to_set="wait" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+
+
+    <node state="global.wait_for_time" time="{wait}" />
+  </private_state>
+
+  <private_state id="show_whitespace_wait">
+    <parameter id="wait" type="float" value="0" />
+
+    <behavior id="SetStateParameterFromComponentProperty" entity_id="track_global/whitespace" component_id="whitespace_control" component_property="ShowWhitespaceWait" parameter_to_set="wait" />
+    <behavior id="OnParentTransition" />
+
+    <node state="global.wait_for_time" time="{wait}" />
+  </private_state>
+
+  <state id="pause_cinematic_exit">
+    <parameter id="transition_out" type="bool" value="true" />
+    <parameter id="skip_flow" type="bool" value="false" />
+
+    <node state="global.disable_shadow_frustum_overrides_for_next_cutscene" />
+    <node id="should_skip_flow" state="global.check_bool" argument="{skip_flow}">
+      <exit id="true" target="skipflow_is_online" />
+      <exit id="false" target="is_whitespace_enabled_exit" />
+    </node>
+
+    <node id="skipflow_is_online" state="network.is_in_network_session">
+      <exit id="in_network_session" target="skipflow_notify_unpause" />
+      <exit id="not_in_network_session" target=".exit" />
+    </node>
+
+    <!--IF ONLINE : Still need to notify gamemanager of the unpause state-->
+    <node id="skipflow_notify_unpause" state="global.unpause_game">
+      <exit target=".exit" />
+    </node>
+
+    <node id="is_whitespace_enabled_exit" state="global.switch_on_component_bool" component_id="whitespace_control" component_property="PauseWhitespaceEnabled" entity_id="track_global/whitespace">
+      <exit id="true" target="_exit_pause" />
+      <exit id="false" target="disable_loop_point" />
+    </node>
+
+    <node id="_exit_pause" state="whitespace.exit_pause" />
+    <node id="should_transition_out" state="global.check_bool" argument="{transition_out}">
+      <exit id="true" target="is_cutscene_active" />
+      <exit id="false" target="stop_and_exit" />
+    </node>
+
+    <node id="is_cutscene_active" state="global.is_cutscene_playing" cutscene_component_id="pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false">
+      <exit id="yes" target="disable_loop_point" />
+      <exit id="no" target="is_wheelspin_pause_cutscene_active" />
+    </node>
+
+    <node id="disable_loop_point" state="global.set_cutscene_looping" value="false" cutscene_component_id="pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.jump_to_cutscene_bookmark" bookmark_name="BOOKMARK_transition_01" cutscene_component_id="pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.wait_for_cutscene" cutscene_component_id="pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="whitespace_unpause_game" />
+    <node state="global.reset_camera_to_player_no_switch_reset" />
+    <node id="__broadcast_event" state="global.broadcast_event" event="PauseWhitespaceExited">
+      <exit target=".exit" />
+    </node>
+
+    <node id="is_wheelspin_pause_cutscene_active" state="global.is_cutscene_playing" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false">
+      <exit id="yes" target="disable_wheelspin_pause_loop_point" />
+      <exit id="no" target="stop_and_exit" />
+    </node>
+
+    <node id="disable_wheelspin_pause_loop_point" state="global.set_cutscene_looping" value="false" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.jump_to_cutscene_bookmark" bookmark_name="BOOKMARK_transition_01" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.wait_for_cutscene" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="whitespace_unpause_game" />
+    <node state="global.reset_camera_to_player_no_switch_reset" />
+    <node state="global.broadcast_event" event="PauseWhitespaceExited">
+      <exit target=".exit" />
+    </node>
+
+    <node id="stop_and_exit" state="global.stop_cutscene" cutscene_component_id="pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="global.stop_cutscene" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node state="whitespace_unpause_game" />
+    <node state="global.reset_camera_to_player">
+      <exit target="__broadcast_event" />
+    </node>
+  </state>
+
+  <private_state id="whitespace_unpause_game">
+    <behavior id="NotifyMotionBlurThatAbruptCameraAccelerationIsNotACut" numFrames="5" />
+
+    <node state="global.set_player_car_physics" enabled="true" />
+    <node state="network.set_player_held_flag" isPlayerHeld="false" reason="pause" />
+    <node state="network.set_player_fade_flag" isFadingIn="true" reason="pause" />
+    <node state="global.unpause_game" />
+  </private_state>
+
+  <state id="is_whitespace_valid_for_mode">
+    <exit id="yes" />
+    <exit id="no" />
+
+    <node state="network.is_in_network_session">
+      <exit id="in_network_session" target="is_in_horizon_story" />
+      <exit id="not_in_network_session" target=".yes" />
+    </node>
+
+    <node id="is_in_horizon_story" state="global.switch_on_module_method_bool" module_id="BucketListModule" method="IsChallengeActive">
+      <exit id="true" target=".yes" />
+      <exit id="false" target="is_online_race" />
+    </node>
+
+    <node id="is_online_race" state="network.is_online_race" assert="false">
+      <exit id="yes" target=".no" />
+      <exit id="no" target="_switch_on_module_method_bool" />
+    </node>
+
+    <node id="_switch_on_module_method_bool" state="global.switch_on_module_method_bool" module_id="EliminatorModule" method="IsEliminatorActive">
+      <exit id="true" target=".no" />
+      <exit id="false" target=".yes" />
+    </node>
+  </state>
+
+  <private_state id="show_message_center">
+    <exit id="back" />
+    <exit id="rivals_monthly_select" />
+    <exit id="rivals_event_select" />
+    <exit id="marketplace_pack_select" />
+    <exit id="tombola" />
+    <exit id="auction" />
+    <exit id="super_tombola" />
+
+    <node state="ui_screens.show_message_center">
+      <exit id="back" target=".back" />
+      <exit id="marketplace_pack_select" target=".marketplace_pack_select" />
+      <exit id="rivals_monthly_select" target=".rivals_monthly_select" />
+      <exit id="rivals_event_select" target=".rivals_event_select" />
+      <exit id="tombola" target=".tombola" />
+      <exit id="auction" target=".auction" />
+      <exit id="super_tombola" target=".super_tombola" />
+    </node>
+  </private_state>
+
+  <private_state id="wait_and_enter_whitespace">
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_switch_on_component_bool" />
+    </behavior>
+
+
+    <node state="show_whitespace_wait" />
+    <node id="_switch_on_component_bool" state="global.switch_on_component_bool" component_id="whitespace_control" component_property="PauseWhitespaceEnabled" entity_id="track_global/whitespace">
+      <exit id="true" target="_enter_common" />
+      <exit id="false" target=".exit" />
+    </node>
+
+    <node id="_enter_common" state="whitespace.enter_common" render_mode="WhitespacePause" for_pause_whitespace="true" pause_physics="false" frame_delay="true" />
+  </private_state>
+
+  <private_state id="wait_for_whitespace_and_pause_menu">
+    <parameter id="wait" type="float" value="0" />
+
+    <behavior id="WaitForEvent" event="TransitionUI">
+      <transition id="onReady" />
+    </behavior>
+
+
+    <node state="wait_and_enter_whitespace" />
+    <node state="show_pause_menu_wait" />
+  </private_state>
+
+  <private_state id="wait_for_activity_signed_up">
+    <entry target="." />
+
+    <parameter id="timeout" type="float" />
+
+    <behavior id="WaitForEvent" event="NetworkEventSignupConfirmJoinEvent">
+      <transition id="onReady" />
+    </behavior>
+
+    <behavior id="WaitForEvent" event="NetworkChapterSignupJoinEvent">
+      <transition id="onReady" />
+    </behavior>
+
+    <behavior id="WaitForTime" time="{timeout}">
+      <transition id="onReady" />
+    </behavior>
+  </private_state>
+
+  <state id="pause_menu_exit_common">
+    <parameter id="disable_snapshot" type="string" value="FLOW_Paused" />
+    <parameter id="skip_notifications" type="bool" value="false" />
+
+    <node state="audio.disable_mixer_snapshot" snapshot="{disable_snapshot}" paramList="Fade_in=1,Fade_out=2" />
+    <node state="global.enable_car_control" />
+    <node state="network.set_player_held_flag" isPlayerHeld="false" reason="pause" />
+    <node state="network.set_player_fade_flag" isFadingIn="true" reason="pause" />
+    <node state="is_whitespace_valid_for_mode">
+      <exit id="yes" target="_pause_cinematic_exit" />
+      <exit id="no" target="skipflow_notify_unpause" />
+    </node>
+
+    <node id="_pause_cinematic_exit" state="pause_cinematic_exit" skip_flow="{IsEntry enter_photo_mode}" />
+    <node id="should_skip_notifications#1" state="global.check_bool" argument="{skip_notifications}">
+      <exit id="true" target=".exit" />
+      <exit id="false" target="_switch_on_module_method_bool" />
+    </node>
+
+    <node id="_switch_on_module_method_bool" state="global.switch_on_module_method_bool" module_id="UIContextModule" method="IsInFreeroam">
+      <exit id="true" target="should_skip_notifications" />
+      <exit id="false" target=".exit" />
+    </node>
+
+    <node id="should_skip_notifications" state="global.check_bool" argument="{skip_notifications}">
+      <exit id="true" target="__attempt_to_show_horizon_promo_unlock" />
+      <exit id="false" target="__attempt_to_show_horizon_promo_unlock" />
+    </node>
+
+    <node id="__attempt_to_show_horizon_promo_unlock" state="initial_experience.attempt_to_show_horizon_promo_unlock">
+      <exit id="shown" target="exit_pause_vip_notify" />
+      <exit id="skipped" target="exit_pause_vip_notify" />
+    </node>
+
+    <node id="exit_pause_vip_notify" state="initial_experience.attempt_to_show_vip_rewards_notification">
+      <exit id="shown" target=".exit" />
+      <exit id="skipped" target=".exit" />
+    </node>
+
+    <node id="skipflow_notify_unpause" state="global.unpause_game">
+      <exit target="should_skip_notifications#1" />
+    </node>
+  </state>
+
+  <private_state id="start_tombola_flow">
+    <entry id="enter_super" target="check_cutscene_super" />
+    <entry id="enter" target="check_cutscene" />
+    <exit id="back" />
+
+    <parameter id="wheelspin_cutscene_component_id" type="string" />
+    <parameter id="in_car" type="bool" />
+    <parameter id="enable_skip" type="bool" value="false" />
+
+    <node id="check_cutscene_super" state="global.is_cutscene_playing" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false">
+      <exit id="yes" target="wheelspin_supertombola.enter_super" />
+      <exit id="no" target="supertombola.enter_super" />
+    </node>
+
+    <node id="wheelspin_supertombola" state="start_tombola_flow_internal" wheelspin_cutscene_component_id="{wheelspin_cutscene_component_id}" pause_cutscene_component_id="wheelspin_pause_cutscene" in_car="{in_car}" enable_skip="{enable_skip}">
+      <entry id="enter_super" />
+      <entry id="enter" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="supertombola" state="start_tombola_flow_internal" wheelspin_cutscene_component_id="{wheelspin_cutscene_component_id}" pause_cutscene_component_id="pause_cutscene" in_car="{in_car}" enable_skip="{enable_skip}">
+      <entry id="enter_super" />
+      <entry id="enter" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="check_cutscene" state="global.is_cutscene_playing" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false">
+      <exit id="yes" target="wheelspin_tombola.enter" />
+      <exit id="no" target="tombola.enter" />
+    </node>
+
+    <node id="wheelspin_tombola" state="start_tombola_flow_internal" wheelspin_cutscene_component_id="{wheelspin_cutscene_component_id}" pause_cutscene_component_id="wheelspin_pause_cutscene" in_car="{in_car}" enable_skip="{enable_skip}">
+      <entry id="enter" />
+      <entry id="enter_super" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="tombola" state="start_tombola_flow_internal" wheelspin_cutscene_component_id="{wheelspin_cutscene_component_id}" pause_cutscene_component_id="pause_cutscene" in_car="{in_car}" enable_skip="{enable_skip}">
+      <entry id="enter" />
+      <entry id="enter_super" />
+      <exit id="back" target=".back" />
+    </node>
+  </private_state>
+
+  <private_state id="start_tombola_flow_internal">
+    <entry id="enter_super" target="__start_wheelspin" />
+    <entry id="enter" target="__start_wheelspin" />
+    <exit id="back" />
+
+    <parameter id="wheelspin_cutscene_component_id" type="string" />
+    <parameter id="pause_cutscene_component_id" type="string" />
+    <parameter id="in_car" type="bool" />
+    <parameter id="enable_skip" type="bool" />
+
+    <behavior id="ClearStickyWrapper" name="EnableSkipTombola" />
+
+    <node id="__start_wheelspin" state="ui_screens.show_empty_scene_and_continue" />
+    <node id="should_enable_skip" state="global.check_bool" argument="{enable_skip}">
+      <exit id="true" target="set_skip_enabled" />
+      <exit id="false" target="__load_cutscene_and_wait" />
+    </node>
+
+    <node id="set_skip_enabled" state="global.add_sticky" name="EnableSkipTombola" type="bool" data="true" />
+    <node id="__load_cutscene_and_wait" state="global.load_cutscene_and_wait" cutscene_component_id="{wheelspin_cutscene_component_id}" />
+    <node state="global.enable_cutscene_loop_point" cutscene_component_id="{wheelspin_cutscene_component_id}" loop_point_name="01_LOOP_end_WHEELSPIN" is_enabled="true" />
+    <node state="global.stop_cutscene" cutscene_component_id="{pause_cutscene_component_id}" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" frame_delay="true" />
+    <node id="is_super#1" state="global.check_bool" argument="{IsEntry enter_super}">
+      <exit id="true" target="_change_ui_scene_on_ui_panel#1" />
+      <exit id="false" target="_change_ui_scene_on_ui_panel" />
+    </node>
+
+    <node id="_change_ui_scene_on_ui_panel#1" state="global.change_ui_scene_on_ui_panel" cutscene_component_id="{wheelspin_cutscene_component_id}" panel_name="SceneRoot.ForzaUIPanel001" scene_name="SuperTombolaPanel" />
+    <node id="_stop_whitespace_dome_cutscene" state="whitespace.stop_whitespace_dome_cutscene" frame_delay="true" />
+    <node state="global.prepare_and_play_cutscene" cutscene_component_id="{wheelspin_cutscene_component_id}" frame_delay="true" />
+    <node state="global.switch_render_mode" mode="WhitespaceWheelSpin" />
+    <node state="global.check_bool" argument="{in_car}">
+      <exit id="true" target="_show_tombola" />
+      <exit id="false" target="wait_for_ui_event" />
+    </node>
+
+    <node id="_show_tombola" state="ui_screens.show_tombola">
+      <exit id="back" target="__stop_wheelspin" />
+    </node>
+
+    <node id="__stop_wheelspin" state="ui_screens.show_empty_scene_and_continue" />
+    <node state="global.enable_cutscene_loop_point" cutscene_component_id="{wheelspin_cutscene_component_id}" loop_point_name="01_LOOP_end_WHEELSPIN" is_enabled="false" />
+    <node state="global.jump_to_cutscene_bookmark" bookmark_name="BOOKMARK_transition_01" cutscene_component_id="{wheelspin_cutscene_component_id}" />
+    <node state="global.wait_for_cutscene" cutscene_component_id="{wheelspin_cutscene_component_id}" />
+    <node state="global.switch_render_mode" mode="WhitespacePause" />
+    <node state="whitespace.play_whitespace_dome_cutscene" />
+    <node state="global.update_player_car_stats" />
+    <node state="global.check_bool" argument="{in_car}">
+      <exit id="true" target="unload_wheelspin" />
+      <exit id="false" target="__play_pause_cutscene" />
+    </node>
+
+    <node id="unload_wheelspin" state="global.unload_cutscene" cutscene_component_id="{wheelspin_cutscene_component_id}">
+      <exit target=".back" />
+    </node>
+
+    <node id="__play_pause_cutscene" state="global.prepare_and_play_cutscene" cutscene_component_id="wheelspin_pause_cutscene" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false">
+      <exit target="unload_wheelspin" />
+    </node>
+
+    <node id="wait_for_ui_event" state="global.wait_for_time_or_event" event="TransitionUI" time="10">
+      <exit id="on_event" target="is_super#2" />
+      <exit id="on_timeout" target="is_super#2" />
+    </node>
+
+    <node id="is_super#2" state="global.check_bool" argument="{IsEntry enter_super}">
+      <exit id="true" target="_show_super_tombola" />
+      <exit id="false" target="_show_tombola" />
+    </node>
+
+    <node id="_show_super_tombola" state="ui_screens.show_super_tombola">
+      <exit id="back" target="__stop_wheelspin" />
+    </node>
+
+    <node id="_change_ui_scene_on_ui_panel" state="global.change_ui_scene_on_ui_panel" cutscene_component_id="{wheelspin_cutscene_component_id}" panel_name="SceneRoot.ForzaUIPanel001" scene_name="TombolaPanel">
+      <exit target="_stop_whitespace_dome_cutscene" />
+    </node>
+  </private_state>
+
+  <state id="festival_pass_flow_from_pause">
+    <exit id="exit" />
+    <exit id="exit_to_rivals" />
+    <exit id="exit_to_fast_travel" />
+    <exit id="exit_to_freeroam" />
+
+    <parameter id="pause_cutscene_component_id" type="string" />
+    <parameter id="wheelspin_pause_cutscene_component_id" type="string" />
+    <parameter id="fast_travel_enabled" type="bool" value="false" />
+
+    <node state="global.is_cutscene_playing" cutscene_component_id="{pause_cutscene_component_id}" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false">
+      <exit id="yes" target="__stop_cutscene" />
+      <exit id="no" target="_stop_cutscene" />
+    </node>
+
+    <node id="__stop_cutscene" state="global.stop_cutscene" cutscene_component_id="{pause_cutscene_component_id}" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+    <node id="__stop_whitespace_dome_cutscene" state="whitespace.stop_whitespace_dome_cutscene" />
+    <node state="destination_hub.festival_pass_flow" allow_map_fast_travel="{fast_travel_enabled}">
+      <exit id="exit" target="restore_render_mode_and_exit" />
+      <exit id="exit_to_rivals" target="_wait_for_frames" />
+      <exit id="exit_for_fast_travel" target="restore_render_mode_and_fast_travel" />
+      <exit id="exit_to_freeroam" target="_switch_render_mode_freeroam" />
+    </node>
+
+    <node id="restore_render_mode_and_exit" state="reset_festival_pass_render_mode" cutscene_component_id="{wheelspin_pause_cutscene_component_id}">
+      <exit target=".exit" />
+    </node>
+
+    <!--This wait is to avoid the assert in UIBillboardModule::AddRef,
+        to ensure the render targets in the cinematics work correctly.-->
+    <node id="_wait_for_frames" state="global.wait_for_frames" frames="5">
+      <exit target=".exit_to_rivals" />
+    </node>
+
+    <node id="restore_render_mode_and_fast_travel" state="reset_festival_pass_render_mode" cutscene_component_id="{wheelspin_pause_cutscene_component_id}">
+      <exit target=".exit_to_fast_travel" />
+    </node>
+
+    <node id="_switch_render_mode_freeroam" state="global.switch_render_mode_freeroam" />
+    <node state="global.fade_out_fast">
+      <exit target=".exit_to_freeroam" />
+    </node>
+
+    <node id="_stop_cutscene" state="global.stop_cutscene" parent_entity_id="track_global/pause_menu_cutscene" cutscene_component_id="{wheelspin_pause_cutscene_component_id}" is_sibling="false">
+      <exit target="__stop_whitespace_dome_cutscene" />
+    </node>
+  </state>
+
+  <private_state id="reset_festival_pass_render_mode">
+    <parameter id="cutscene_component_id" type="string" />
+
+    <node state="global.switch_render_mode" mode="WhitespacePause" />
+    <node state="whitespace.play_whitespace_dome_cutscene" frame_delay="true" />
+    <node state="global.prepare_and_play_cutscene" cutscene_component_id="{cutscene_component_id}" parent_entity_id="track_global/pause_menu_cutscene" is_sibling="false" />
+  </private_state>
+
+  <private_state id="check_eliminator_upsell_shown">
+    <node state="pdlc_upsell.has_specific_offer_to_upsell" upsell_friendly_name="Eliminator">
+      <exit id="yes" target="__show_specific_upsell" />
+      <exit id="no" target=".exit" />
+    </node>
+
+    <node id="__show_specific_upsell" state="pdlc_upsell.show_specific_upsell" upsell_friendly_name="Eliminator" upsell_telemetry_id="pause_horizon_life_tab" />
+  </private_state>
+</stategroup>

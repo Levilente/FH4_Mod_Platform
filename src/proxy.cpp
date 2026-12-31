@@ -38,7 +38,7 @@ static FARPROC real_ord(int ord) {
 extern "C" {
 __declspec(dllexport) DWORD WINAPI XInputGetState(DWORD i, void* s) {
     auto fn = (DWORD(WINAPI*)(DWORD, void*))real_proc("XInputGetState");
-    DWORD r = fn ? fn(i, s) : ERROR_DEVICE_NOT_CONNECTED; first_call_log(0, "XInputGetState", r); return r;
+    DWORD r = fn ? fn(i, s) : ERROR_DEVICE_NOT_CONNECTED; return r;
 }
 __declspec(dllexport) DWORD WINAPI XInputSetState(DWORD i, void* v) {
     auto fn = (DWORD(WINAPI*)(DWORD, void*))real_proc("XInputSetState");
@@ -46,11 +46,11 @@ __declspec(dllexport) DWORD WINAPI XInputSetState(DWORD i, void* v) {
 }
 __declspec(dllexport) DWORD WINAPI XInputGetCapabilities(DWORD i, DWORD f, void* c) {
     auto fn = (DWORD(WINAPI*)(DWORD, DWORD, void*))real_proc("XInputGetCapabilities");
-    DWORD r = fn ? fn(i, f, c) : ERROR_DEVICE_NOT_CONNECTED; first_call_log(1, "XInputGetCapabilities", r); return r;
+    DWORD r = fn ? fn(i, f, c) : ERROR_DEVICE_NOT_CONNECTED; return r;
 }
 __declspec(dllexport) void WINAPI XInputEnable(BOOL e) {
     auto fn = (void(WINAPI*)(BOOL))real_proc("XInputEnable");
-    if (fn) fn(e); first_call_log(2, "XInputEnable", e ? 1 : 0);
+    if (fn) fn(e); 
 }
 __declspec(dllexport) DWORD WINAPI XInputGetDSoundAudioDeviceGuids(DWORD i, GUID* a, GUID* b) {
     auto fn = (DWORD(WINAPI*)(DWORD, GUID*, GUID*))real_proc("XInputGetDSoundAudioDeviceGuids");
@@ -145,13 +145,39 @@ static void log_pe(FILE* log, const std::wstring& exe) {
     fclose(f);
 }
 
+static DWORD WINAPI focus_thread(LPVOID) {
+    // Legal-screen freeze fix attempt: the game seems to wait for a
+    // focus/activation event our presence disturbs; nudge foreground.
+    for (int i = 0; i < 20; i++) {
+        Sleep(500);
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        if (pid == GetCurrentProcessId()) return 0;
+        struct Ctx { HWND best; } ctx{nullptr};
+        EnumWindows([](HWND w, LPARAM p) -> BOOL {
+            DWORD pid = 0; GetWindowThreadProcessId(w, &pid);
+            if (pid == GetCurrentProcessId() && IsWindowVisible(w)) {
+                ((Ctx*)p)->best = w; return FALSE;
+            }
+            return TRUE;
+        }, (LPARAM)&ctx);
+        if (ctx.best) {
+            SetForegroundWindow(ctx.best);
+            BringWindowToTop(ctx.best);
+        }
+    }
+    return 0;
+}
+
 static DWORD WINAPI probe_thread(LPVOID) {
+    Sleep(30000); // 0.3.1 diagnostic: delay all platform work
     std::wstring mods = g_dir + L"\\fh4-mods";
     CreateDirectoryW(mods.c_str(), nullptr);
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"w");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 0.2.0 loaded as xinput1_3.dll\n");
+    fprintf(log, "FH4 Mod Platform 0.3.1 loaded as xinput1_3.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -223,6 +249,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         if (slash != std::wstring::npos) g_dir.resize(slash);
         HANDLE t = CreateThread(nullptr, 0, probe_thread, nullptr, 0, nullptr);
         if (t) CloseHandle(t);
+
     }
     return TRUE;
 }

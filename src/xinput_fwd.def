@@ -1,0 +1,14 @@
+LIBRARY xinput1_3
+EXPORTS
+    FH4ProbeDllMain @1 NONAME
+    XInputGetState=C:\Windows\System32\xinput1_3.XInputGetState @2
+    XInputSetState=C:\Windows\System32\xinput1_3.XInputSetState @3
+    XInputGetCapabilities=C:\Windows\System32\xinput1_3.XInputGetCapabilities @4
+    XInputEnable=C:\Windows\System32\xinput1_3.XInputEnable @5
+    XInputGetDSoundAudioDeviceGuids=C:\Windows\System32\xinput1_3.XInputGetDSoundAudioDeviceGuids @6
+    XInputGetBatteryInformation=C:\Windows\System32\xinput1_3.XInputGetBatteryInformation @7
+    XInputGetKeystroke=C:\Windows\System32\xinput1_3.XInputGetKeystroke @8
+    XInputGetStateEx=C:\Windows\System32\xinput1_3.#100 @100 NONAME
+    XInputWaitForGuideButton=C:\Windows\System32\xinput1_3.#101 @101 NONAME
+    XInputCancelGuideButtonWait=C:\Windows\System32\xinput1_3.#102 @102 NONAME
+    XInputPowerOffController=C:\Windows\System32\xinput1_3.#103 @103 NONAME

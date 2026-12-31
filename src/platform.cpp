@@ -1,18 +1,30 @@
-// FH4 Mod Platform platform 0.2.0 (0.1.2 preload fixed the legal-screen hang;
-// which FH4 imports by ordinal: ordinal 4 = XInputGetCapabilities)
-// xinput1_3.dll proxy: forwards every XInput call to the real system DLL,
-// and on load writes fh4-mods\platform.log with the game exe's PE facts
-// (timestamp, SizeOfImage, sections, imported DLL names). Read-only:
-// no hooks, no patches, nothing in the game is touched.
+// FH4 Mod Platform: dinput8.dll proxy + mod loader + documented API.
+// Never patch game code bytes (integrity protection crashes FH4);
+// hooks are vtable / descriptor / data writes only. Every risky step
+// logs before and after so platform.log names the failing step.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
+#include <cstdarg>
+#include <cstdint>
 #include <string>
 #include <vector>
+#include <algorithm>
+#include <map>
+#include <xinput.h>
+#include <winhttp.h>
+#include <cstdlib>
 
 static HMODULE g_real = nullptr;
-static std::wstring g_dir; // folder holding this DLL (the game root)
+static std::wstring g_dir;
+static DWORD WINAPI mediapc_thread(LPVOID); static DWORD WINAPI early_bind_thread(LPVOID); static DWORD WINAPI own_register_thread(LPVOID); static DWORD WINAPI mgr_hook_thread(LPVOID); static void hot_reload(); static void ensure_dir(const std::wstring& p);
+struct LoadedMod{std::wstring dll; HMODULE handle;}; static std::vector<LoadedMod> g_loaded;
+extern "C" __declspec(dllexport) void FH4PlatformSaveSnapshot(); extern "C" __declspec(dllexport) void FH4PlatformCheckUpdates();
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion();
+extern "C" __declspec(dllexport) void* FH4PlatformShowConfirmPopup(void* page,const wchar_t* title,const wchar_t* msg,int yes_id,int no_id,void* record);
+extern "C" __declspec(dllexport) int FH4PlatformRunCommand(const char* name);
+extern "C" __declspec(dllexport) void FH4PlatformWriteMediapc(const char* rel_path,const void* data,unsigned len);
 
 static void first_call_log(int idx, const char* what, DWORD result) {
     static volatile long seen[16] = {};
@@ -114,12 +126,418 @@ static void log_pe(FILE* log, const std::wstring& exe) {
     fclose(f);
 }
 
+
+// ---- Platform services (0.5.0) ----
+// Known FH4 build: Steam final lineage, PE timestamp + SizeOfImage.
+static bool exe_known(FILE* log) {
+    unsigned char* base = (unsigned char*)GetModuleHandleW(nullptr);
+    DWORD pe = *(DWORD*)(base + 0x3C);
+    DWORD stamp = *(DWORD*)(base + pe + 8);
+    DWORD size_image = *(DWORD*)(base + pe + 24 + 56);
+    bool ok = (stamp == 0x655E0821 && size_image == 0x09B10E00);
+    fprintf(log, "exe check: stamp=0x%08lX size_image=0x%08lX -> %s\n",
+            stamp, size_image, ok ? "KNOWN BUILD" : "UNKNOWN BUILD, mods disabled");
+    return ok;
+}
+// mods.ini: [mods] section, name=1/0, file order = load order.
+static std::vector<std::pair<std::wstring,int>> read_mods_ini(const std::wstring& mods) {
+    std::vector<std::pair<std::wstring,int>> out;
+    FILE* f = _wfopen((mods + L"\\mods.ini").c_str(), L"r");
+    if (!f) return out;
+    char line[512]; bool in_mods = false;
+    while (fgets(line, sizeof(line), f)) {
+        std::string t = line;
+        t.erase(std::remove_if(t.begin(), t.end(), [](char c){return c=='\r'||c=='\n'||c==' '||c=='\t';}), t.end());
+        if (t.empty() || t[0]==';' || t[0]=='#') continue;
+        if (t[0]=='[') { in_mods = (t == "[mods]"); continue; }
+        if (!in_mods) continue;
+        size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        std::string name = t.substr(0, eq);
+        int en = atoi(t.substr(eq+1).c_str());
+        out.push_back({std::wstring(name.begin(), name.end()), en});
+    }
+    fclose(f);
+    return out;
+}
+// add_sql service: queue SQL, run on CDatabase exec (game thread).
+typedef uint64_t (*ExecFn)(void*, void*, void*, void*);
+static ExecFn g_orig_exec = nullptr;
+static std::vector<std::string> g_sql_queue;
+static CRITICAL_SECTION g_sql_lock;
+static std::wstring g_mods_dir;
+static CRITICAL_SECTION g_log_lock; static volatile LONG g_log_lock_ready=0;
+// 5.1.5: mclg (modscommand.log) gets the same lock pattern as plat_log;
+// both locks are initialized in DllMain before any thread spawns, so
+// the lazy-init race in plat_log can never be reached concurrently.
+static CRITICAL_SECTION g_mclg_lock; static volatile LONG g_mclg_lock_ready=0;
+// 5.1.5: modscommand enabled captured once at startup (DllMain, after
+// mods.ini ensure/merge). The handler gates on this, not the live ini,
+// so toggling modscommand off on the page cannot lock the page out
+// before the restart that applies it. -1 = not captured yet.
+static volatile LONG g_modscommand_enabled=-1;
+static char g_stage[256]="boot"; static char g_stage_mod[64]="platform";
+static volatile ULONGLONG g_stage_tick=0; static volatile LONG g_stage_seq=0;
+static void plat_log(const char* fmt, ...) {
+    if(g_mods_dir.empty()) return;
+    if(InterlockedCompareExchange(&g_log_lock_ready,1,0)==0) InitializeCriticalSection(&g_log_lock);
+    EnterCriticalSection(&g_log_lock);
+    FILE* f = _wfopen((g_mods_dir + L"\\platform.log").c_str(), L"a");
+    if (f) { SYSTEMTIME st; GetLocalTime(&st);
+      fprintf(f,"[%02d:%02d:%02d.%03d] ",st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
+      va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+      fflush(f); fclose(f); }
+    LeaveCriticalSection(&g_log_lock);
+}
+static void set_stage(const char* mod,const char* stage){
+    _snprintf(g_stage_mod,sizeof g_stage_mod,"%s",mod?mod:"platform");
+    _snprintf(g_stage,sizeof g_stage,"%s",stage?stage:"?");
+    g_stage_tick=GetTickCount64(); InterlockedIncrement(&g_stage_seq);
+    plat_log("STAGE [%s] %s\n",g_stage_mod,g_stage);
+}
+struct HookRec{std::string kind; unsigned long long target; void* fn;};
+static std::vector<HookRec> g_hook_registry;
+static void register_hook(const char* kind,unsigned long long target,void* fn){
+ for(auto&h:g_hook_registry) if(h.kind==kind&&h.target==target&&h.fn!=fn)
+   plat_log("hook CONFLICT %s target=0x%llX existing fn=%p new fn=%p (last writer wins)\n",
+     kind,target,h.fn,fn);
+ g_hook_registry.push_back({kind,target,fn});
+ plat_log("hook registered %s target=0x%llX fn=%p total=%d\n",kind,target,fn,(int)g_hook_registry.size()); }
+extern "C" __declspec(dllexport) void FH4PlatformStage(const char* mod,const char* stage){ set_stage(mod,stage); }
+static volatile LONG64 g_exec_count=0;
+static DWORD WINAPI heartbeat_thread(LPVOID){
+    ULONGLONG start=GetTickCount64(); LONG last_seq=-1; int stall_warned=0;
+    for(;;){ Sleep(2000); ULONGLONG now=GetTickCount64();
+      ULONGLONG age=g_stage_tick?now-g_stage_tick:0;
+      static LONG64 last_exec=0; LONG64 ec=g_exec_count; plat_log("HEARTBEAT t=%llus stage=[%s] %s age=%llums seq=%ld db_exec_2s=%lld db_exec_total=%lld\n",
+        (unsigned long long)((now-start)/1000),g_stage_mod,g_stage,
+        (unsigned long long)age,(long)g_stage_seq,(long long)(ec-last_exec),(long long)ec); last_exec=ec;
+      bool idle=strstr(g_stage,"idle")||strstr(g_stage,"init-end")||strstr(g_stage,"platform-ok");
+      if(age>10000 && !idle && !stall_warned){ stall_warned=1;
+        plat_log("STALL: no progress >10s, last stage=[%s] %s age=%llums -- this mod/stage is the fault\n",
+          g_stage_mod,g_stage,(unsigned long long)age); }
+      if(g_stage_seq!=last_seq){ last_seq=g_stage_seq; stall_warned=0; }
+    }
+}
+static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
+    std::vector<std::string> todo;
+    EnterCriticalSection(&g_sql_lock);
+    todo.swap(g_sql_queue);
+    LeaveCriticalSection(&g_sql_lock);
+    if(!todo.empty()){ set_stage("platform","sql-batch-start");
+      ULONGLONG t0=GetTickCount64(); static unsigned char buf[65536];
+      auto run=[&](const char* q){ memset(buf,0,sizeof(buf)); return g_orig_exec(self,buf,(void*)q,nullptr); };
+      // 4.3.1: NO transaction wrapper and NO recursive CTE. 4.3.0 batch
+      // logged 0ms and spacers vanished (display rows deleted, CTE inserts
+      // no-op in game exec). Individual statements like proven 4.1.0.
+      int idx=0;
+      for (auto& q : todo) { ULONGLONG s0=GetTickCount64(); uint64_t r=run(q.c_str()); idx++;
+        plat_log("SQL %d/%zu %llums %.100s -> %llu\n", idx, todo.size(),
+          (unsigned long long)(GetTickCount64()-s0), q.c_str(), (unsigned long long)r); }
+      plat_log("sql-batch: %zu statements in %llums (individual, no transaction)\n", todo.size(), (unsigned long long)(GetTickCount64()-t0));
+      set_stage("platform","sql-batch-end idle"); }
+    // 4.3.4 exec tracing: sample game SQL during load + gap detection.
+    { static volatile LONG64 last_tick=0; static char last_sql[201]="";
+      ULONGLONG now=GetTickCount64();
+      char cur[201]=""; if(sql && !IsBadReadPtr(sql,1)) _snprintf(cur,sizeof cur,"%.200s",(const char*)sql);
+      LONG64 n=InterlockedIncrement64(&g_exec_count);
+      if(last_tick && now-(ULONGLONG)last_tick>2000)
+        plat_log("EXEC-GAP %llums before exec #%lld, last SQL: %s | next SQL: %s\n",
+          (unsigned long long)(now-(ULONGLONG)last_tick),(long long)n,last_sql,cur);
+      if(n<=300) plat_log("EXEC #%lld %.200s\n",(long long)n,cur);
+      _snprintf(last_sql,sizeof last_sql,"%s",cur); last_tick=(LONG64)now; }
+    return g_orig_exec(self, out, sql, r9);
+}
+extern "C" __declspec(dllexport) void FH4PlatformAddSql(const char* sql) {
+    EnterCriticalSection(&g_sql_lock);
+    g_sql_queue.push_back(sql);
+    LeaveCriticalSection(&g_sql_lock);
+}
+static void install_sql_service() { set_stage("platform","install-sql-service-start");
+    InitializeCriticalSection(&g_sql_lock);
+    unsigned char* base = (unsigned char*)GetModuleHandleW(nullptr);
+    void** global = (void**)(base + 0x7F7C7C0);
+    for (int i = 0; i < 240 && !*global; i++) Sleep(500);
+    if (!*global) { plat_log("add_sql: CDatabase global never appeared\n"); return; }
+    void* obj = *global;
+    void** vtable = *(void***)obj;
+    g_orig_exec = (ExecFn)vtable[9];
+    void** copy = (void**)VirtualAlloc(nullptr, 64 * sizeof(void*),
+                                       MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    memcpy(copy, vtable, 64 * sizeof(void*));
+    copy[9] = (void*)exec_detour;
+    InterlockedExchangePointer((void* volatile*)obj, copy);
+    set_stage("platform","install-sql-service-hooked");
+    plat_log("add_sql service installed (orig exec %p)\n", (void*)g_orig_exec);
+    // Run any fh4-mods\*.sql files.
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((g_mods_dir + L"\\*.sql").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            FILE* f = _wfopen((g_mods_dir + L"\\" + fd.cFileName).c_str(), L"rb");
+            if (!f) continue;
+            std::string content; char chunk[4096]; size_t n;
+            while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) content.append(chunk, n);
+            fclose(f);
+            // split on ';'
+            size_t pos = 0;
+            while (pos < content.size()) {
+                size_t semi = content.find(';', pos);
+                std::string stmt = content.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
+                size_t a = stmt.find_first_not_of(" \t\r\n");
+                if (a != std::string::npos) FH4PlatformAddSql(stmt.substr(a).c_str());
+                if (semi == std::string::npos) break;
+                pos = semi + 1;
+            }
+            plat_log("add_sql: queued statements from %ls\n", fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+}
+
+
+// ---- Mod API (0.6.0): register / log / settings / hotkeys ----
+struct ModInfo { std::string name, version, author, desc, repo; };
+static std::vector<ModInfo> g_mods_registered;
+extern "C" __declspec(dllexport) void FH4PlatformRegister(const char* name, const char* version) {
+    g_mods_registered.push_back({name, version});
+    plat_log("mod registered: %s %s\n", name, version);
+}
+extern "C" __declspec(dllexport) void FH4PlatformRegisterEx(const char* name,const char* version,
+    const char* author,const char* description,const char* repo){
+    g_mods_registered.push_back({name,version,author?author:"",description?description:"",repo?repo:""});
+    plat_log("mod registered: %s %s by %s repo=%s\n",name,version,author?author:"",repo?repo:"");
+}
+// Setting rows / commands / interfaces (5.1.3). Values persist in
+// mods.ini [settings] <mod>_<key>; page rendering is declared in
+// mods.ini [rows] (XAML generates before mods load).
+struct SettingRow{std::string mod,key,label;int type,def,min_v,max_v;void(*cb)(const char*,int);};
+static std::vector<SettingRow> g_setting_rows;
+static SettingRow* find_row(const char* mod,const char* key){
+ for(auto&r:g_setting_rows)if(r.mod==mod&&r.key==key)return &r; return nullptr; }
+static int row_clamp(SettingRow* r,int v){
+ if(r&&(r->type==1||r->type==2)){ if(v<r->min_v)v=r->min_v; if(v>r->max_v)v=r->max_v; }
+ if(r&&r->type==0)v=v?1:0; return v; }
+extern "C" __declspec(dllexport) int FH4PlatformIniInt(const char* file,const char* section,const char* key,int def);
+extern "C" __declspec(dllexport) void FH4PlatformIniSetInt(const char* file,const char* section,const char* key,int v);
+extern "C" __declspec(dllexport) void FH4PlatformAddSettingRow(const char* mod,const char* key,
+    const char* label,int type,int def,int min_v,int max_v,void(*cb)(const char*,int)){
+ if(SettingRow* dup=find_row(mod,key)){ dup->cb=cb;
+   plat_log("setting row re-registered, callback restored: %s/%s\n",mod,key); return; }
+ g_setting_rows.push_back({mod,key,label?label:key,type,def,min_v,max_v,cb});
+ std::string full=std::string(mod)+"_"+key;
+ int cur=FH4PlatformIniInt("mods.ini","settings",full.c_str(),def);
+ plat_log("setting row registered: %s/%s label=%s type=%d def=%d range=%d..%d value=%d\n",
+   mod,key,label?label:key,type,def,min_v,max_v,cur);
+}
+extern "C" __declspec(dllexport) int FH4PlatformSettingValue(const char* mod,const char* key){
+ SettingRow* r=find_row(mod,key); std::string full=std::string(mod)+"_"+key;
+ return FH4PlatformIniInt("mods.ini","settings",full.c_str(),r?r->def:0); }
+extern "C" __declspec(dllexport) void FH4PlatformSetSettingValue(const char* mod,const char* key,int v){
+ SettingRow* r=find_row(mod,key); v=row_clamp(r,v);
+ std::string full=std::string(mod)+"_"+key;
+ FH4PlatformIniSetInt("mods.ini","settings",full.c_str(),v);
+ plat_log("setting value set: %s/%s=%d\n",mod,key,v);
+ if(r&&r->cb)r->cb(key,v); }
+static std::map<std::string,void(*)()> g_commands;
+extern "C" __declspec(dllexport) void FH4PlatformRegisterCommand(const char* name,void(*cb)()){
+ g_commands[name]=cb; plat_log("command registered: %s\n",name); }
+extern "C" __declspec(dllexport) int FH4PlatformRunCommand(const char* name){
+ auto it=g_commands.find(name);
+ if(it==g_commands.end()||!it->second){ plat_log("command NOT FOUND: %s\n",name); return 0; }
+ plat_log("command run: %s\n",name); it->second(); return 1; }
+static std::map<std::string,void*> g_interfaces;
+extern "C" __declspec(dllexport) void FH4PlatformPublishInterface(const char* name,void* iface){
+ g_interfaces[name]=iface; plat_log("interface published: %s %p\n",name,iface); }
+extern "C" __declspec(dllexport) void* FH4PlatformGetInterface(const char* name){
+ auto it=g_interfaces.find(name);
+ plat_log("interface get: %s -> %p\n",name,it==g_interfaces.end()?nullptr:it->second);
+ return it==g_interfaces.end()?nullptr:it->second; }
+// Notify a registered row callback after a Mods-page write.
+static void notify_row_write(const std::string& section,const std::string& key,int val){
+ for(auto&r:g_setting_rows){
+   std::string full=r.mod+"_"+r.key;
+   if((section=="settings"&&key==full)||(section==r.mod&&key==r.key)){
+     plat_log("setting row page-write notify: %s/%s=%d\n",r.mod.c_str(),r.key.c_str(),val);
+     if(r.cb)r.cb(r.key.c_str(),val); return; } } }
+static std::string g_session_id;
+static volatile LONG g_mods_loaded=0;
+extern "C" __declspec(dllexport) const char* FH4PlatformSessionId(){ return g_session_id.c_str(); }
+extern "C" __declspec(dllexport) const char* FH4PlatformSessionLogPath(){
+ static std::string p; if(p.empty()){ char b[MAX_PATH];
+  WideCharToMultiByte(CP_UTF8,0,(g_mods_dir+L"\\platform.log").c_str(),-1,b,MAX_PATH,nullptr,nullptr); p=b; }
+ return p.c_str(); }
+extern "C" __declspec(dllexport) int FH4PlatformWaitForMods(int timeout_ms){
+ ULONGLONG t0=GetTickCount64();
+ while(!g_mods_loaded){ if(timeout_ms>=0&&(long long)(GetTickCount64()-t0)>=timeout_ms)return 0; Sleep(10); }
+ return 1; }
+extern "C" __declspec(dllexport) const char* FH4PlatformModVersion(const char* name){
+ for(auto&m:g_mods_registered) if(m.name==name) return m.version.c_str(); return ""; }
+static std::map<std::string,std::string> g_file_owners;
+extern "C" __declspec(dllexport) int FH4PlatformSetFile(const char* owner,const char* rel_path,
+    const void* data,unsigned len){
+ auto it=g_file_owners.find(rel_path);
+ if(it!=g_file_owners.end()&&it->second!=owner){
+   plat_log("set_file CONFLICT %s owned by %s, refused for %s\n",rel_path,it->second.c_str(),owner);
+   return 0; }
+ std::wstring rel(rel_path,rel_path+strlen(rel_path));
+ std::wstring path=g_dir+L"\\mediapc\\"+rel;
+ if(it==g_file_owners.end()&&GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES){
+   std::wstring bak=path+L".bak";
+   if(GetFileAttributesW(bak.c_str())==INVALID_FILE_ATTRIBUTES){
+     CopyFileW(path.c_str(),bak.c_str(),FALSE);
+     plat_log("set_file preserved hand-placed %s as .bak\n",rel_path); } }
+ g_file_owners[rel_path]=owner;
+ FH4PlatformWriteMediapc(rel_path,data,len);
+ plat_log("set_file %s owner=%s %u bytes\n",rel_path,owner,len);
+ return 1; }
+extern "C" __declspec(dllexport) int FH4PlatformClearFile(const char* owner,const char* rel_path){
+ auto it=g_file_owners.find(rel_path);
+ if(it==g_file_owners.end()||it->second!=owner){
+   plat_log("clear_file refused %s for %s (owner %s)\n",rel_path,owner,
+     it==g_file_owners.end()?"none":it->second.c_str()); return 0; }
+ std::wstring rel(rel_path,rel_path+strlen(rel_path));
+ DeleteFileW((g_dir+L"\\mediapc\\"+rel).c_str());
+ g_file_owners.erase(it);
+ plat_log("clear_file %s owner=%s deleted\n",rel_path,owner);
+ return 1; }
+static std::map<std::string,std::string> g_strings;
+extern "C" __declspec(dllexport) void FH4PlatformAddString(const char* key,const char* text){
+ g_strings[key]=text?text:""; plat_log("string registered: %s\n",key); }
+extern "C" __declspec(dllexport) const char* FH4PlatformGetString(const char* key){
+ auto it=g_strings.find(key); return it==g_strings.end()?"":it->second.c_str(); }
+extern "C" __declspec(dllexport) int FH4PlatformPowerUnit(){
+ return FH4PlatformIniInt("mods.ini","settings","modscommand_powerunits",0); }
+extern "C" __declspec(dllexport) void FH4PlatformSetPowerUnit(int unit){
+ if(unit<0)unit=0; if(unit>2)unit=2;
+ FH4PlatformIniSetInt("mods.ini","settings","modscommand_powerunits",unit);
+ plat_log("power unit set: %d (0 hp 1 kW 2 PS)\n",unit); }
+extern "C" __declspec(dllexport) double FH4PlatformConvertPower(double hp){
+ int u=FH4PlatformPowerUnit();
+ return u==1?hp*0.745699872:u==2?hp*1.013869665:hp; }
+static int g_assume_online=0;
+extern "C" __declspec(dllexport) int FH4PlatformIsOnline(){ return g_assume_online; }
+extern "C" __declspec(dllexport) void FH4PlatformLog(const char* mod, const char* msg) {
+    plat_log("[%s] %s\n", mod, msg);
+}
+extern "C" __declspec(dllexport) int FH4PlatformSettingInt(const char* mod, const char* key, int def) {
+    std::wstring ini = g_mods_dir + L"\\settings.ini";
+    std::wstring wmod(mod, mod + strlen(mod)), wkey(key, key + strlen(key));
+    return GetPrivateProfileIntW(wmod.c_str(), wkey.c_str(), def, ini.c_str());
+}
+extern "C" __declspec(dllexport) void FH4PlatformSettingSetInt(const char* mod, const char* key, int v) {
+    std::wstring ini = g_mods_dir + L"\\settings.ini";
+    std::wstring wmod(mod, mod + strlen(mod)), wkey(key, key + strlen(key));
+    wchar_t buf[32]; _snwprintf(buf, 32, L"%d", v);
+    WritePrivateProfileStringW(wmod.c_str(), wkey.c_str(), buf, ini.c_str());
+}
+struct Hotkey { int vk; void (*cb)(); std::string mod; bool down; int modifiers=0; };
+static std::vector<Hotkey> g_hotkeys;
+extern "C" __declspec(dllexport) void FH4PlatformHotkey(const char* mod, int vk, void (*cb)()) {
+    g_hotkeys.push_back({vk, cb, mod, false, 0});
+    plat_log("hotkey registered: %s vk=0x%02X\n", mod, vk);
+}
+extern "C" __declspec(dllexport) void FH4PlatformHotkeyEx(const char* mod,int vk,int modifiers,void(*cb)()){
+    g_hotkeys.push_back({vk,cb,mod,false,modifiers});
+    plat_log("hotkey registered: %s vk=0x%02X modifiers=%d\n",mod,vk,modifiers);
+}
+static DWORD WINAPI hotkey_thread(LPVOID) {
+    for (;;) {
+        Sleep(30);
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        if (pid != GetCurrentProcessId()) continue;
+        static bool f9down=false; bool f9=(GetAsyncKeyState(VK_F9)&0x8000)!=0; if(f9&&!f9down) hot_reload(); f9down=f9;
+        for (auto& h : g_hotkeys) {
+            int mods=((GetAsyncKeyState(VK_CONTROL)&0x8000)?1:0)|
+                     ((GetAsyncKeyState(VK_SHIFT)&0x8000)?2:0)|
+                     ((GetAsyncKeyState(VK_MENU)&0x8000)?4:0);
+            bool down = (GetAsyncKeyState(h.vk) & 0x8000) != 0 && mods==h.modifiers;
+            if (down && !h.down && h.cb) h.cb();
+            h.down = down;
+        }
+    }
+}
+// Crash report: log exception + module, then let default handling run.
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
+    unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+    CONTEXT* ctx=ep->ContextRecord;
+    plat_log("CRASH: code=0x%08lX addr=%p rva=0x%llX tid=%lu rcx=%p rdx=%p r8=%p r9=%p rax=%p rbx=%p rsi=%p rdi=%p rsp=%p\n",
+             ep->ExceptionRecord->ExceptionCode,
+             ep->ExceptionRecord->ExceptionAddress,
+             (unsigned long long)((unsigned char*)ep->ExceptionRecord->ExceptionAddress-base),
+             GetCurrentThreadId(),
+             (void*)ctx->Rcx,(void*)ctx->Rdx,(void*)ctx->R8,(void*)ctx->R9,
+             (void*)ctx->Rax,(void*)ctx->Rbx,(void*)ctx->Rsi,(void*)ctx->Rdi,(void*)ctx->Rsp);
+    // Return addresses on the stack that point into the game image:
+    // the log then names the exact caller chain, no guessing.
+    unsigned long long* sp=(unsigned long long*)ctx->Rsp;
+    int shown=0;
+    for(int i=0;i<512&&shown<24;i++){
+        if(IsBadReadPtr(sp+i,8))break;
+        unsigned long long v=sp[i];
+        if(v>=(unsigned long long)base&&v<(unsigned long long)base+0x9B10E00ULL){
+            plat_log("CRASH stack[%d] ret rva=0x%llX\n",i,v-(unsigned long long)base);
+            shown++;
+        }
+    }
+    // Crash report file (5.1.3): same facts, durable, shareable.
+    { SYSTEMTIME st; GetLocalTime(&st); wchar_t ts[64];
+      _snwprintf(ts,64,L"%04d%02d%02d-%02d%02d%02d",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond);
+      std::wstring rp=g_mods_dir+L"\\crash-"+ts+L".txt";
+      FILE* rf=_wfopen(rp.c_str(),L"w");
+      if(rf){ fprintf(rf,"FH4 Mod Platform crash report\ncode=0x%08lX rva=0x%llX tid=%lu\n",
+          ep->ExceptionRecord->ExceptionCode,
+          (unsigned long long)((unsigned char*)ep->ExceptionRecord->ExceptionAddress-base),
+          GetCurrentThreadId());
+        fprintf(rf,"stage=[%s] %s\n",g_stage_mod,g_stage);
+        fprintf(rf,"rcx=%p rdx=%p r8=%p r9=%p rax=%p rbx=%p rsi=%p rdi=%p rsp=%p\n",
+          (void*)ctx->Rcx,(void*)ctx->Rdx,(void*)ctx->R8,(void*)ctx->R9,
+          (void*)ctx->Rax,(void*)ctx->Rbx,(void*)ctx->Rsi,(void*)ctx->Rdi,(void*)ctx->Rsp);
+        { MEMORY_BASIC_INFORMATION mbi;
+          if(VirtualQuery(ep->ExceptionRecord->ExceptionAddress,&mbi,sizeof(mbi))){
+            wchar_t mp[MAX_PATH]={0};
+            GetModuleFileNameW((HMODULE)mbi.AllocationBase,mp,MAX_PATH);
+            fprintf(rf,"fault module: %ls offset=0x%llX\n",mp,
+              (unsigned long long)((unsigned char*)ep->ExceptionRecord->ExceptionAddress-(unsigned char*)mbi.AllocationBase));
+            plat_log("CRASH fault module: %ls\n",mp); } }
+        for(auto&m:g_mods_registered)fprintf(rf,"mod %s %s\n",m.name.c_str(),m.version.c_str());
+        for(auto&h:g_hook_registry)fprintf(rf,"hook %s target=0x%llX fn=%p\n",h.kind.c_str(),h.target,h.fn);
+        fclose(rf); plat_log("crash report written: %ls\n",rp.c_str()); } }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+// Command pipe (5.1.3): \\.\pipe\fh4mod-<pid>, one line in
+// ("list" or a registered command name), one line reply.
+static DWORD WINAPI command_pipe_thread(LPVOID){
+ char pname[128]; _snprintf(pname,sizeof pname,"\\\\.\\pipe\\fh4mod-%lu",GetCurrentProcessId());
+ plat_log("command pipe listening: %s\n",pname);
+ for(;;){
+  HANDLE pipe=CreateNamedPipeA(pname,PIPE_ACCESS_DUPLEX,
+    PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_WAIT,1,4096,4096,0,nullptr);
+  if(pipe==INVALID_HANDLE_VALUE){ plat_log("command pipe create FAILED err=%lu\n",GetLastError()); return 0; }
+  if(ConnectNamedPipe(pipe,nullptr)||GetLastError()==ERROR_PIPE_CONNECTED){
+    char buf[512]={0}; DWORD r=0;
+    if(ReadFile(pipe,buf,sizeof(buf)-1,&r,nullptr)&&r){
+      buf[r]=0; while(r&&(buf[r-1]=='\n'||buf[r-1]=='\r'||buf[r-1]==' '))buf[--r]=0;
+      std::string reply;
+      if(!strcmp(buf,"list")){ reply="commands:";
+        for(auto&kv:g_commands)reply+=" "+kv.first; }
+      else if(FH4PlatformRunCommand(buf)) reply="ok";
+      else reply="error: unknown command";
+      DWORD w=0; WriteFile(pipe,reply.c_str(),(DWORD)reply.size(),&w,nullptr);
+      plat_log("command pipe: '%s' -> %s\n",buf,reply.c_str());
+    }
+  }
+  FlushFileBuffers(pipe); DisconnectNamedPipe(pipe); CloseHandle(pipe);
+ }
+}
 static DWORD WINAPI probe_thread(LPVOID) {
     // Wait until the game window has been foreground for 3s straight
     // (past the legal screen), max 90s. Intermittent freeze = race.
     {
         int stable = 0;
-        for (int i = 0; i < 180 && stable < 6; i++) {
+        for (int i = 0; i < 180 && stable < 12; i++) {
             Sleep(500);
             HWND fg = GetForegroundWindow();
             DWORD pid = 0;
@@ -127,13 +545,17 @@ static DWORD WINAPI probe_thread(LPVOID) {
             if (pid == GetCurrentProcessId()) stable++; else stable = 0;
         }
         Sleep(5000);
+        // Also wait for CDatabase object: proof game passed legal screen.
+        unsigned char* base = (unsigned char*)GetModuleHandleW(nullptr);
+        void** global = (void**)(base + 0x7F7C7C0);
+        for (int i = 0; i < 240 && !*global; i++) Sleep(500);
     }
     std::wstring mods = g_dir + L"\\fh4-mods";
     CreateDirectoryW(mods.c_str(), nullptr);
     std::wstring logpath = mods + L"\\platform.log";
-    FILE* log = _wfopen(logpath.c_str(), L"w");
+    FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 0.4.2 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.1.5 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -148,33 +570,98 @@ static DWORD WINAPI probe_thread(LPVOID) {
         FindClose(h);
     }
     fprintf(log, "fh4-mods dll count: %d\n", count);
+    bool known = exe_known(log); set_stage("platform",known?"exe-known":"exe-unknown");
     fclose(log);
-    // Load every mod DLL in fh4-mods (sorted by the filesystem), then
-    // call its FH4ModInit(mods_dir) export if it has one.
+    g_mods_dir = mods;
+    if (!known) return 0;
+    set_stage("platform","before-install-sql"); install_sql_service(); set_stage("platform","after-install-sql");
+    // 4.6.0: wheel spacers + ride height moved to fitmentplus.dll (FH4 Fitment+).
+    set_stage("platform","load-mods-start");
+    // Load mod DLLs honoring mods.ini enable + order; unlisted mods
+    // load afterwards alphabetically, enabled by default.
     {
-        std::wstring lp = mods + L"\\platform.log";
-        FILE* l2 = _wfopen(lp.c_str(), L"a");
+        auto ini = read_mods_ini(mods);
+        std::map<std::wstring,int> enabled;
+        std::vector<std::wstring> order;
+        for (auto& kv : ini) { enabled[kv.first] = kv.second; order.push_back(kv.first); }
+        std::vector<std::wstring> present;
         WIN32_FIND_DATAW mfd;
         HANDLE mh = FindFirstFileW((mods + L"\\*.dll").c_str(), &mfd);
         if (mh != INVALID_HANDLE_VALUE) {
-            do {
-                std::wstring mp = mods + L"\\" + mfd.cFileName;
-                HMODULE mod = LoadLibraryW(mp.c_str());
-                if (l2) fprintf(l2, "mod load: %ls -> %s (err %lu)\n", mfd.cFileName,
-                                mod ? "ok" : "FAILED", GetLastError());
-                if (mod) {
-                    auto init = (void (*)(const wchar_t*))GetProcAddress(mod, "FH4ModInit");
-                    if (init) {
-                        char dirbuf[MAX_PATH];
-                        WideCharToMultiByte(CP_UTF8, 0, mods.c_str(), -1, dirbuf, MAX_PATH, nullptr, nullptr);
-                        ((void (*)(const char*))init)(dirbuf);
-                        if (l2) fprintf(l2, "mod init called: %ls\n", mfd.cFileName);
-                    }
-                }
-            } while (FindNextFileW(mh, &mfd));
+            do { present.push_back(mfd.cFileName); } while (FindNextFileW(mh, &mfd));
             FindClose(mh);
         }
-        if (l2) { fprintf(l2, "platform ok: proxy + mod loader running\n"); fclose(l2); }
+        std::sort(present.begin(), present.end());
+        std::vector<std::wstring> load_list;
+        for (auto& name : order) {
+            std::wstring dll = name + L".dll";
+            if (std::find(present.begin(), present.end(), dll) != present.end())
+                load_list.push_back(dll);
+        }
+        for (auto& dll : present)
+            if (std::find(load_list.begin(), load_list.end(), dll) == load_list.end())
+                load_list.push_back(dll);
+        for (auto& dll : load_list) {
+            std::wstring name = dll.substr(0, dll.size() - 4);
+            auto it = enabled.find(name);
+            if (it != enabled.end() && it->second == 0) {
+                plat_log("mod disabled by mods.ini: %ls\n", dll.c_str());
+                continue;
+            }
+            if (g_assume_online) {
+                wchar_t ini2[MAX_PATH];
+                _snwprintf(ini2,MAX_PATH,L"%ls\\mods.ini",mods.c_str());
+                if (GetPrivateProfileIntW(L"offline",name.c_str(),0,ini2)) {
+                    plat_log("mod skipped (offline-only, online assumed): %ls\n",dll.c_str());
+                    continue;
+                }
+            }
+            std::wstring mp = mods + L"\\" + dll;
+            { char sb[128]; _snprintf(sb,sizeof sb,"load-dll %ls",dll.c_str()); set_stage("platform",sb); }
+            HMODULE mod = LoadLibraryW(mp.c_str());
+            plat_log("mod load: %ls -> %s (err %lu)\n", dll.c_str(),
+                     mod ? "ok" : "FAILED", GetLastError());
+            if (mod) { g_loaded.push_back({dll, mod});
+                auto init = (void (*)(const char*))GetProcAddress(mod, "FH4ModInit");
+                if (init) {
+                    char dirbuf[MAX_PATH];
+                    WideCharToMultiByte(CP_UTF8, 0, mods.c_str(), -1, dirbuf, MAX_PATH, nullptr, nullptr);
+                    { char sb[128]; _snprintf(sb,sizeof sb,"mod-init-start %ls",dll.c_str()); set_stage("platform",sb); }
+                    init(dirbuf);
+                    { char sb[128]; _snprintf(sb,sizeof sb,"mod-init-end %ls",dll.c_str()); set_stage("platform",sb); }
+                    plat_log("mod init called: %ls\n", dll.c_str());
+                }
+            }
+        }
+        SetUnhandledExceptionFilter(crash_filter);
+        HANDLE ht = CreateThread(nullptr, 0, hotkey_thread, nullptr, 0, nullptr);
+        if (ht) CloseHandle(ht);
+        FH4PlatformSaveSnapshot();
+        if(FH4PlatformIniInt("mods.ini","settings","updates_on_start",1))
+          FH4PlatformCheckUpdates();
+        else plat_log("update check skipped at startup: mods.ini [settings] updates_on_start=0\n");
+        set_stage("platform","platform-ok idle");
+        plat_log("platform ok: dinput8 + loader + add_sql + api + mediapc-gen + hotreload(F9) running, %d mods registered\n",
+                 (int)g_mods_registered.size());
+        { // Session record (5.1.3): sessions/<ts>.txt + last-session.txt
+          ensure_dir(mods+L"\\sessions");
+          SYSTEMTIME st; GetLocalTime(&st); wchar_t ts[64];
+          _snwprintf(ts,64,L"%04d%02d%02d-%02d%02d%02d",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond);
+          std::wstring sp=mods+L"\\sessions\\"+ts+L".txt";
+          FILE* sf=_wfopen(sp.c_str(),L"w");
+          if(sf){ fprintf(sf,"FH4 Mod Platform session %ls\npid=%lu mods=%d\n",ts,GetCurrentProcessId(),(int)g_mods_registered.size());
+            for(auto&m:g_mods_registered)fprintf(sf,"mod %s %s %s\n",m.name.c_str(),m.version.c_str(),m.repo.c_str());
+            fclose(sf); CopyFileW(sp.c_str(),(mods+L"\\last-session.txt").c_str(),FALSE);
+            plat_log("session record written: %ls id=%s\n",sp.c_str(),g_session_id.c_str()); }
+          FILE* jf=_wfopen((mods+L"\\platform-session.json").c_str(),L"w");
+          if(jf){ fprintf(jf,"{\"session_id\":\"%s\",\"pid\":%lu,\"mods\":[",g_session_id.c_str(),GetCurrentProcessId());
+            for(size_t i=0;i<g_mods_registered.size();i++)
+              fprintf(jf,"%s{\"name\":\"%s\",\"version\":\"%s\",\"repo\":\"%s\"}",i?",":"",
+                g_mods_registered[i].name.c_str(),g_mods_registered[i].version.c_str(),g_mods_registered[i].repo.c_str());
+            fprintf(jf,"],\"state\":\"running\"}\n"); fclose(jf); }
+          InterlockedExchange(&g_mods_loaded,1);
+          { HANDLE pt=CreateThread(nullptr,0,command_pipe_thread,nullptr,0,nullptr);
+            if(pt)CloseHandle(pt); } }
     }
     return 0;
     fprintf(log, "unreachable\n");
@@ -182,7 +669,125 @@ static DWORD WINAPI probe_thread(LPVOID) {
     return 0;
 }
 
+// ---- 4.6.0 SkipIntro (platform.ini, default false); the main-menu
+// skip option was removed in 4.7.0 at Levente's request.
+// Audit: docs/anchors-skipintro.md. SkipIntro: startup builder callback
+// in .data global 0x7F7D570; CAS to trampoline, epsilon durations, drop
+// type-2 bk2 entry.
+static int g_skip_intro=0;
+typedef long long (*BuilderFn)(void*,int,int,int,long long);
+static BuilderFn g_orig_builder=nullptr; static volatile LONG g_tramp_fired=0;
+static long long startup_trampoline(void* vec,int a,int b,int c,long long d){
+  long long r=g_orig_builder(vec,a,b,c,d);
+  InterlockedExchange(&g_tramp_fired,1);
+  unsigned char* v=(unsigned char*)vec;
+  unsigned count=*(unsigned*)(v+0x880);
+  plat_log("skipintro trampoline fired builder=%p count=%u\n",(void*)g_orig_builder,count);
+  unsigned out=0;
+  for(unsigned i=0;i<count && i<8;i++){ unsigned char* e=v+0x80+i*0x110;
+    unsigned type=*(unsigned*)(e+0x20); double st=*(double*)(e+0x28), du=*(double*)(e+0x30);
+    const char* path=(const char*)(e+0x50);
+    if(*(unsigned long long*)(e+0x60)>=0x10) path=*(const char**)(e+0x50);
+    plat_log("skipintro entry %u type=%u start=%.2f dur=%.2f path=%.80s\n",i,type,st,du,IsBadReadPtr(path,1)?"?":path);
+    if(type==2){ plat_log("skipintro entry %u video dropped\n",i); continue; }
+    if(out!=i) memcpy(v+0x80+out*0x110,e,0x110);
+    unsigned char* o=v+0x80+out*0x110; *(double*)(o+0x28)=0.0; *(double*)(o+0x30)=0.01; out++;
+  }
+  *(unsigned*)(v+0x880)=out;
+  plat_log("skipintro done count %u -> %u, durations epsilon 0.01\n",count,out);
+  return r;
+}
+static DWORD WINAPI skip_intro_thread(LPVOID){
+  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+  DWORD pe=*(DWORD*)(base+0x3C); DWORD stamp=*(DWORD*)(base+pe+8);
+  DWORD sz=*(DWORD*)(base+pe+24+56);
+  if(stamp!=0x655E0821||sz!=0x09B10E00){ plat_log("skipintro: unknown build, disabled\n"); return 0; }
+  void** global=(void**)(base+0x7F7D570);
+  void* normal=base+0x2B6D350; void* alt=base+0x2B6D1C0;
+  ULONGLONG t0=GetTickCount64();
+  plat_log("skipintro: polling builder registration global 0x7F7D570\n");
+  for(;;){ void* cur=*global;
+    if(cur==normal||cur==alt){
+      g_orig_builder=(BuilderFn)cur;
+      void* prev=InterlockedCompareExchangePointer((void* volatile*)global,(void*)startup_trampoline,cur);
+      plat_log("skipintro: registration observed builder=%p at %llums CAS %s\n",cur,
+        (unsigned long long)(GetTickCount64()-t0),prev==cur?"ok":"FAILED");
+      break;
+    }
+    if(GetTickCount64()-t0>30000){ plat_log("skipintro: registration not observed in 30s (value=%p), vanilla intro\n",cur); return 0; }
+    SwitchToThread();
+  }
+  for(int i=0;i<60 && !g_tramp_fired;i++) Sleep(500);
+  if(!g_tramp_fired) plat_log("skipintro: trampoline not fired in 30s, consumer won race or skipped\n");
+  return 0;
+}
+static void start_skip_options(){
+  std::wstring ini=g_mods_dir+L"\\platform.ini";
+  if(GetFileAttributesW(ini.c_str())==INVALID_FILE_ATTRIBUTES){
+    FILE* f=_wfopen(ini.c_str(),L"w");
+    if(f){ fprintf(f,"[platform]\nSkipIntro=0\n"); fclose(f); }
+  }
+  // 4.7.0: main-menu skip removed entirely; strip stale key from existing ini.
+  WritePrivateProfileStringW(L"platform",L"SkipMainMenu",nullptr,ini.c_str());
+  g_skip_intro=GetPrivateProfileIntW(L"platform",L"SkipIntro",0,ini.c_str());
+  g_assume_online=GetPrivateProfileIntW(L"platform",L"AssumeOnline",0,ini.c_str());
+  plat_log("online state source: platform.ini AssumeOnline=%d (no proven game flag anchor yet)\n",g_assume_online);
+  plat_log("platform.ini SkipIntro=%d (default 0)\n",g_skip_intro);
+  if(g_skip_intro){ HANDLE t=CreateThread(nullptr,0,skip_intro_thread,nullptr,0,nullptr); if(t)CloseHandle(t); }
+}
+
 extern "C" __declspec(dllexport) BOOL WINAPI FH4ProbeDllMain(HINSTANCE, DWORD, LPVOID) { return TRUE; }
+
+// 5.1.5: mods.ini preservation. The zip no longer ships mods.ini (only
+// mods.ini.default), so extracting a new version cannot reset toggles.
+// Called synchronously from DllMain before any thread spawns, i.e.
+// before every reader (mediapc page generation, mod loader, handler).
+// Missing file: write the shipped defaults (same relative order as
+// the 5.1.4 shipped ini, shipped DLLs only). Existing file: merge
+// only -- delete the stale Power Unit [rows] key (its 5.1.4 removal
+// must not be defeated on upgrade), stamp the modscommand version,
+// add any missing shipped [mods] keys with defaults. Existing values
+// and the order of present keys are never changed.
+static void ensure_mods_ini(){
+  std::wstring ini=g_mods_dir+L"\\mods.ini";
+  if(GetFileAttributesW(ini.c_str())==INVALID_FILE_ATTRIBUTES){
+    FILE* f=_wfopen(ini.c_str(),L"w");
+    if(f){
+      fprintf(f,"[mods]\nautoshow=1\nmodscommand=1\nliverymod=1\nprobe=0\n"
+                "sellcar=1\nfitmentplus=1\n"
+                "[settings]\nautoshow_all=1\nliverymod_log=1\n"
+                "probe_verbose=1\nupdates_on_start=1\n"
+                "[platform]\nForceSolo=0\n"
+                "[sellcar]\nEnabled=1\n"
+                "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.5\n"
+                "[rows]\n");
+      fclose(f);
+      plat_log("mods.ini missing: wrote shipped defaults (6 mods, toggles at default)\n");
+    } else plat_log("mods.ini missing and default write FAILED err=%lu\n",GetLastError());
+    return;
+  }
+  int changes=0;
+  wchar_t buf[128];
+  // Sentinel distinguishes "key absent" from "key present, empty".
+  auto present=[&](const wchar_t* sec,const wchar_t* key)->bool{
+    return GetPrivateProfileStringW(sec,key,L"\x01absent",buf,128,ini.c_str())>0
+           && wcscmp(buf,L"\x01absent")!=0; };
+  if(present(L"rows",L"modscommand_powerunits")){
+    WritePrivateProfileStringW(L"rows",L"modscommand_powerunits",nullptr,ini.c_str());
+    plat_log("mods.ini merge: deleted stale [rows] modscommand_powerunits\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.5")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.5",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.5\n"); changes++; }
+  const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
+    {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
+    {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
+  for(auto& m:shipped) if(!present(L"mods",m.name)){
+    WritePrivateProfileStringW(L"mods",m.name,m.def,ini.c_str());
+    plat_log("mods.ini merge: added missing [mods] %ls=%ls (existing toggles untouched)\n",
+             m.name,m.def); changes++; }
+  plat_log("mods.ini merge done: %d change(s), existing toggles/order preserved\n",changes);
+}
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -192,9 +797,1605 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
         g_dir = path;
         size_t slash = g_dir.find_last_of(L'\\');
         if (slash != std::wstring::npos) g_dir.resize(slash);
+        g_mods_dir = g_dir + L"\\fh4-mods"; CreateDirectoryW(g_mods_dir.c_str(), nullptr);
+        // 5.1.5: initialize both log locks here, before plat_log and
+        // before any thread spawns (plat_log lazy-init race fix).
+        InitializeCriticalSection(&g_log_lock);
+        InterlockedExchange(&g_log_lock_ready,1);
+        InitializeCriticalSection(&g_mclg_lock);
+        InterlockedExchange(&g_mclg_lock_ready,1);
+        { FILE* f=_wfopen((g_mods_dir+L"\\platform.log").c_str(),L"w"); if(f)fclose(f); }
+        g_stage_tick=GetTickCount64();
+        { SYSTEMTIME st; GetLocalTime(&st); char sid[64];
+          _snprintf(sid,sizeof sid,"%04d%02d%02d-%02d%02d%02d-%lu",st.wYear,st.wMonth,st.wDay,
+            st.wHour,st.wMinute,st.wSecond,GetCurrentProcessId());
+          g_session_id=sid; }
+        ensure_mods_ini(); // 5.1.5: before thread spawns / any mods.ini reader
+        InterlockedExchange(&g_modscommand_enabled,
+          GetPrivateProfileIntW(L"mods",L"modscommand",1,
+            (g_mods_dir+L"\\mods.ini").c_str())?1:0);
+        plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
+                 (long)g_modscommand_enabled);
+        plat_log("FH4 Mod Platform 5.1.5 session start, heartbeat every 2s, stall watchdog 10s\n");
+        SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
+        set_stage("platform","dllmain-attach"); start_skip_options();
+        HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
+        HANDLE hb = CreateThread(nullptr, 0, heartbeat_thread, nullptr, 0, nullptr); if (hb) CloseHandle(hb);
+        HANDLE mt = CreateThread(nullptr, 0, mediapc_thread, nullptr, 0, nullptr); if (mt) CloseHandle(mt);
+        HANDLE ot = CreateThread(nullptr, 0, own_register_thread, nullptr, 0, nullptr); if (ot) CloseHandle(ot); // 4.8.5 early behavior registration, beat stateflow parse
+        HANDLE mh = CreateThread(nullptr, 0, mgr_hook_thread, nullptr, 0, nullptr); if (mh) CloseHandle(mh); // 4.8.9 scene-manager slot5 hook for scene 1000
         HANDLE t = CreateThread(nullptr, 0, probe_thread, nullptr, 0, nullptr);
         if (t) CloseHandle(t);
 
     }
     return TRUE;
 }
+// ---- Hook API: vtable/descriptor/data entry points (no code patching) ----
+extern "C" __declspec(dllexport) void* FH4PlatformGameBase(){ return GetModuleHandleW(nullptr); }
+extern "C" __declspec(dllexport) void* FH4PlatformHookVtable(void* obj,int slot,void* fn){
+ if(!obj||slot<0||slot>=256||!fn){plat_log("hook vtable rejected obj=%p slot=%d\n",obj,slot);return nullptr;}
+ void** vt=*(void***)obj; void* orig=vt[slot];
+ void** copy=(void**)VirtualAlloc(nullptr,256*sizeof(void*),MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+ if(!copy)return nullptr; memcpy(copy,vt,256*sizeof(void*)); copy[slot]=fn;
+ InterlockedExchangePointer((void* volatile*)obj,copy);
+ set_stage("platform","hook-vtable"); plat_log("hook vtable obj=%p slot=%d orig=%p fn=%p\n",obj,slot,orig,fn); return orig;
+}
+extern "C" __declspec(dllexport) void* FH4PlatformHookDescriptor(unsigned rva,int is_setter,void* fn){
+ register_hook(is_setter?"descriptor-setter":"descriptor-getter",rva,fn);
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr); void** p=(void**)(base+rva+(is_setter?0x48:0x40));
+ void* orig=*p; *p=fn; set_stage("platform","hook-descriptor"); plat_log("hook descriptor rva=0x%X setter=%d orig=%p fn=%p\n",rva,is_setter,orig,fn); return orig;
+}
+extern "C" __declspec(dllexport) void* FH4PlatformCall(unsigned rva){ return (unsigned char*)GetModuleHandleW(nullptr)+rva; }
+// ---- 4.0.0 batch: mediapc generation, hot reload, updates, snapshots, upgrades ----
+#include "mediapc_embedded.h"
+static void ensure_dir(const std::wstring& p){ CreateDirectoryW(p.c_str(),nullptr); }
+static void write_if_missing(const std::wstring& path,const unsigned char* data,size_t n){
+ // platform-owned mediapc files: write when missing OR content differs,
+ // so a platform update actually replaces the old XAML/stateflow.
+ FILE*cur=_wfopen(path.c_str(),L"rb");
+ if(cur){ fseek(cur,0,SEEK_END); long sz=ftell(cur); fseek(cur,0,SEEK_SET);
+   if(sz==(long)n){ unsigned char* buf=(unsigned char*)malloc(n?n:1);
+     if(buf && fread(buf,1,n,cur)==n && !memcmp(buf,data,n)){ free(buf); fclose(cur); return; }
+     if(buf) free(buf); }
+   fclose(cur); }
+ FILE*f=_wfopen(path.c_str(),L"wb"); if(!f)return; fwrite(data,1,n,f); fclose(f);
+}
+// 4.2.8: log every mediapc file (relative path, size, FNV-1a 64 hash) so the
+// log proves exactly which overrides the game can see at startup.
+static int g_mediapc_logged=0;
+static void log_mediapc_walk(const std::wstring& dir,const std::wstring& rel,int depth){
+ if(depth>6||g_mediapc_logged>=300) return;
+ WIN32_FIND_DATAW fd; HANDLE h=FindFirstFileW((dir+L"\\*").c_str(),&fd);
+ if(h==INVALID_HANDLE_VALUE) return;
+ do{ if(!wcscmp(fd.cFileName,L".")||!wcscmp(fd.cFileName,L"..")) continue;
+  std::wstring p=dir+L"\\"+fd.cFileName, r=rel.empty()?std::wstring(fd.cFileName):rel+L"\\"+fd.cFileName;
+  if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY){ log_mediapc_walk(p,r,depth+1); continue; }
+  unsigned long long hash=1469598103934665603ULL; long long sz=0;
+  FILE*f=_wfopen(p.c_str(),L"rb");
+  if(f){ unsigned char buf[8192]; size_t n; while((n=fread(buf,1,sizeof(buf),f))>0){ sz+=(long long)n;
+    for(size_t i=0;i<n;i++){ hash^=buf[i]; hash*=1099511628211ULL; } } fclose(f); }
+  plat_log("mediapc file: %ls size=%lld fnv1a64=%016llX\n",r.c_str(),sz,hash);
+  g_mediapc_logged++;
+ }while(FindNextFileW(h,&fd));
+ FindClose(h);
+}
+// ---- 4.8.5: OWN Mods page XAML from mods.ini (FH3 structure) ----
+// Installed list = [mods] entries; per-mod settings = [settings] keys with
+// "<mod>_" prefix plus keys in a [<mod>] section (except Enabled, which is
+// the top row). Both views live on the repurposed HUD page; visibility is
+// bound to hijacked descriptor getters in modscommand (view state), so no
+// borrowed options XAML and no stateflow override is needed. Descriptor
+// pools below MUST stay in sync with modscommand.cpp.
+static const char* kRowProps[]={"CameraAngle","Map","Anna","QuickChat","Timers","WrongWay",
+ "NamesOverCars","Speedometer","Units","Ghosts","RaceFeats","EnableDrivatarLiveries"};
+// 4.8.5: ONLY descriptors unreferenced elsewhere in the HUD template.
+// 4.7.0 hijacked TelemetryDataOutAddressOptions/HUDSafeFrameMargin/
+// NormalizedHUDSafeFrame*/DriftHeadMotionStrength/LookSpeed, which the
+// collapsed template rows still bind with their original types
+// (collection/Thickness/float/slider), crashing page creation.
+static const char* kVisProps[]={"CameraAngleOptions","SpeedometerOptions","UnitsOptions",
+ "PartyPrivacyOptions","CrossPlayOptions","OnlineFreeroamRewindModeOptions","DriftHeadMotionOptions",
+ "HorizonPromoCarLabelOptions","EnablePlayerLiveries","MinorNotifications",
+ "ActivityInviteNotifications","CrossPlay","ShowLeaderboardTimesForAllPlatforms","PartyPrivacy"};
+struct PageSetting{std::string section,key,label;int type=0;};
+struct PageMod{std::string key,display,version,desc; std::vector<PageSetting> settings;};
+static std::string xml_esc(const std::string& s){std::string o;for(char c:s){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else if(c=='"')o+="&quot;";else o+=c;}return o;}
+static std::string prettify(const std::string& s){std::string o=s;bool up=true;for(size_t i=0;i<o.size();i++){if(o[i]=='_'||o[i]=='-'){o[i]=' ';up=true;}else if(up){o[i]=toupper((unsigned char)o[i]);up=false;}}return o;}
+static std::string mod_display(const std::string& k){
+ if(k=="autoshow")return "Autoshow"; if(k=="fitmentplus")return "FH4 Fitment+";
+ if(k=="sellcar")return "Sell Car"; if(k=="liverymod")return "LiveryMod";
+ if(k=="modscommand")return "Mods Page"; if(k=="uiprobe")return "Uiprobe";
+ if(k=="wirehook")return "Wirehook"; if(k=="memdump")return "Memdump";
+ return prettify(k);}
+static std::string mod_desc(const std::string& k){
+ if(k=="autoshow")return "Every car available in the autoshow.";
+ if(k=="fitmentplus")return "Wheel spacers and extended ride height.";
+ if(k=="sellcar")return "Sell cars from the garage for credits.";
+ if(k=="liverymod")return "PNG pictures as livery decals.";
+ if(k=="modscommand")return "The Mods page itself.";
+ if(k=="hello")return "Platform test mod.";
+ if(k=="uiprobe")return "UI anchor probe.";
+ if(k=="probe")return "Read-only anchor probe.";
+ if(k=="wirehook")return "Inline-hook test. Crashes the game, keep off.";
+ if(k=="memdump")return "Memory image dump. Keep off.";
+ return "FH4 mod.";}
+static std::vector<PageMod> read_page_mods(const std::wstring& ini){
+ std::vector<PageMod> mods; std::map<std::string,std::vector<std::pair<std::string,std::string>>> sections;
+ FILE*f=_wfopen(ini.c_str(),L"r"); if(!f)return mods;
+ char line[512]; std::string sec;
+ while(fgets(line,sizeof(line),f)){ std::string t=line;
+  t.erase(std::remove_if(t.begin(),t.end(),[](char c){return c=='\r'||c=='\n'||c=='\t';}),t.end());
+  size_t b=t.find_first_not_of(' '); if(b==std::string::npos)continue; t=t.substr(b);
+  if(t[0]==';'||t[0]=='#')continue;
+  if(t[0]=='['){size_t e=t.find(']');sec=(e==std::string::npos)?"":t.substr(1,e-1);continue;}
+  size_t eq=t.find('='); if(eq==std::string::npos)continue;
+  std::string key=t.substr(0,eq); key.erase(std::remove(key.begin(),key.end(),' '),key.end());
+  std::string val=t.substr(eq+1);
+  sections[sec].push_back({key,val}); }
+ fclose(f);
+ std::map<std::string,std::string> versions;
+ for(auto&kv:sections["versions"])versions[kv.first]=kv.second;
+ for(auto&kv:sections["mods"]){
+  if((int)mods.size()>=12){plat_log("mods page: mod %s over 12-mod cap, not shown\n",kv.first.c_str());continue;}
+  PageMod m; m.key=kv.first; m.display=mod_display(kv.first);
+  m.version=versions.count(kv.first)?versions[kv.first]:"1.0.0"; m.desc=mod_desc(kv.first);
+  std::string prefix=kv.first+"_";
+  for(auto&sk:sections["settings"]) if(sk.first.rfind(prefix,0)==0) m.settings.push_back({"settings",sk.first,"",0});
+  for(auto&sk:sections[kv.first]) if(sk.first!="Enabled") m.settings.push_back({kv.first,sk.first,"",0});
+  // [rows] declarations: <mod>_<key>=Label|type (5.1.3 setting-row API)
+  for(auto&rk:sections["rows"]) if(rk.first.rfind(prefix,0)==0){
+    std::string lab=rk.second; int type=0; size_t bar=lab.find('|');
+    if(bar!=std::string::npos){ type=atoi(lab.substr(bar+1).c_str()); lab=lab.substr(0,bar); }
+    bool found=false;
+    for(auto&st:m.settings) if(st.section=="settings"&&st.key==rk.first){
+      st.label=lab; st.type=type; found=true; }
+    if(!found) m.settings.push_back({"settings",rk.first,lab,type}); }
+  if((int)m.settings.size()>11)m.settings.resize(11);
+  mods.push_back(m); }
+ return mods;}
+static std::string setting_label(const PageMod& m,const PageSetting& s){
+ if(!s.label.empty())return s.label;
+ std::string k=s.key; std::string prefix=m.key+"_";
+ if(k.rfind(prefix,0)==0)k=k.substr(prefix.size());
+ return prettify(k);}
+static void generate_mods_page(const std::wstring& mediapc){
+ std::wstring ini=g_dir+L"\\fh4-mods\\mods.ini";
+ std::vector<PageMod> mods=read_page_mods(ini);
+ plat_log("mods page generate: %d mods from mods.ini\n",(int)mods.size());
+ // manifest for modscommand (same order/settings the XAML was built from)
+ { FILE*f=_wfopen((g_dir+L"\\fh4-mods\\mods-page.txt").c_str(),L"w");
+   if(f){ for(size_t i=0;i<mods.size();i++){ fprintf(f,"mod|%s|%s|%s\n",mods[i].key.c_str(),mods[i].display.c_str(),mods[i].version.c_str());
+     for(auto&s:mods[i].settings)fprintf(f,"setting|%d|%s|%s|%d|%s\n",(int)i,s.section.c_str(),s.key.c_str(),s.type,setting_label(mods[i],s).c_str()); }
+     fclose(f); } }
+ std::string titles,items,rows;
+ // 5.0.2 audit: Visibility="{Binding <Object/int desc>, Converter=
+ // A_FZBooleanToVisibilityConverter}" is rejected at bind time (vanilla
+ // only binds bool-typed descriptors there; vis getter never called,
+ // every row visible). DataTrigger on the same descriptor subscribes
+ // fine (vanilla precedent) and vis raises re-evaluate it.
+ auto vis_style=[&](const char* target,int group){
+  // 5.0.3: vanilla forms only. ContentControl is default-namespace
+  // (never local:), SpinnerControl TargetType is {x:Type ...}, and
+  // DataTrigger value is explicit System:Int32 (first 8 vis
+  // descriptors are Object-typed, string "1" comparison unreliable).
+  bool spinner=std::string(target)=="SpinnerControl";
+  std::string elem=spinner?"local:SpinnerControl":"ContentControl";
+  return "<"+elem+".Style><Style TargetType=\""+
+    (spinner?"{x:Type local:SpinnerControl}":"ContentControl")+
+    "\" BasedOn=\"{StaticResource "+(spinner
+      ?"A_Style_SpinnerControl_Default_InItemsList"
+      :"A_Style_ContentControl_ScreenTitleBlock")+
+    "}\"><Setter Property=\"Visibility\" Value=\"Collapsed\"/><Style.Triggers>"
+    "<DataTrigger Binding=\"{Binding "+kVisProps[group]+"}\">"
+    "<DataTrigger.Value><System:Int32>1</System:Int32></DataTrigger.Value>"
+    "<Setter Property=\"Visibility\" Value=\"Visible\"/></DataTrigger>"
+    "</Style.Triggers></Style></"+elem+".Style>"; };
+ auto title=[&](const std::string& text,int group){
+   std::string tkey="A_DataItem_ModsTitle"+std::to_string(group);
+   items+="            <local:TileMenuDataItem x:Key=\""+tkey+"\" Heading=\""+xml_esc(text)+"\" Description=\""+xml_esc(text)+"\" />\n";
+   // 5.0.2 audit: literal Heading path is dead (no vanilla non-empty
+   // literal Heading; DriftHead Heading is Loc). Literal Content has
+   // shipped precedent (A_DebugThumbnailEditor, same title style).
+   titles+="                        <ContentControl Tag=\"{local:Loc ScreenTitles.IDS_MyProfile}\" Content=\""+xml_esc(text)+"\""
+     " local:BindingProxy.A=\"/ForzaUI;component/Textures/Anthem/Icons/Titles/Options.png\">"+
+     vis_style("ContentControl",group)+"</ContentControl>\n"; };
+ title("INSTALLED MODS",0);
+ for(size_t i=0;i<mods.size();i++) title("SETTINGS / "+mods[i].display,(int)i+1);
+ auto dataitem=[&](const std::string& key,const std::string& head,const std::string& desc){
+   items+="            <local:TileMenuDataItem x:Key=\""+key+"\" Heading=\""+xml_esc(head)+
+     "\" Description=\""+xml_esc(desc)+"\" />\n"; };
+ auto row=[&](const std::string& label,const std::string& tag,int prop,int group,bool first){
+   // Literal Label: shipped precedent in A_DebugThumbnailEditor (5.0.2 audit).
+   rows+="                                        <local:SpinnerControl Label=\""+xml_esc(label)+"\" Tag=\"{StaticResource "+tag+"}\" SelectedIndex=\"{Binding "+kRowProps[prop]+
+     "}\" ItemsSource=\"{Binding OnOffOptions}\""+(first?" x:Name=\"FirstItem\"":"")+">"+
+     vis_style("SpinnerControl",group)+"</local:SpinnerControl>\n"; };
+ for(size_t i=0;i<mods.size();i++){
+   std::string tag="A_DataItem_Mod"+std::to_string(i);
+   dataitem(tag,mods[i].display+" "+mods[i].version,mods[i].desc+" A: settings. Left/right: on/off.");
+   row(mods[i].display+" "+mods[i].version,tag,(int)i,0,i==0); }
+ for(size_t i=0;i<mods.size();i++){
+   std::string tag="A_DataItem_Mod"+std::to_string(i)+"Enabled";
+   dataitem(tag,"Enabled","Enable or disable "+mods[i].display+". Applies on next start.");
+   row("Enabled",tag,0,(int)i+1,false);
+   for(size_t j=0;j<mods[i].settings.size();j++){
+     std::string stag="A_DataItem_Mod"+std::to_string(i)+"Set"+std::to_string(j);
+     std::string lab=setting_label(mods[i],mods[i].settings[j]);
+     dataitem(stag,lab,mods[i].display+" setting: "+lab+".");
+     row(lab,stag,(int)j+1,(int)i+1,false); } }
+ // 5.1.3: All settings / Updates / About views (FH3 MODS tab tiles).
+ // Groups: 0 installed, 1..N settings, N+1 All, N+2 Updates, N+3 About,
+ // bounded by the 14-descriptor vis pool (PartyPrivacy added, free in
+ // template). Extra views beyond the pool are skipped and logged.
+ int nmods=(int)mods.size();
+ if(nmods+1<14){ title("ALL SETTINGS",nmods+1);
+   int prop=0;
+   for(size_t i=0;i<mods.size()&&prop<12;i++){
+     std::string tag="A_DataItem_All"+std::to_string(prop);
+     dataitem(tag,mods[i].display+": Enabled","Enable or disable "+mods[i].display+". Applies on next start.");
+     row(mods[i].display+": Enabled",tag,prop,nmods+1,false); prop++;
+     for(size_t j=0;j<mods[i].settings.size()&&prop<12;j++){
+       std::string stag="A_DataItem_All"+std::to_string(prop);
+       std::string lab=mods[i].display+": "+setting_label(mods[i],mods[i].settings[j]);
+       dataitem(stag,lab,mods[i].display+" setting.");
+       row(lab,stag,prop,nmods+1,false); prop++; } }
+   plat_log("mods page All settings rows=%d (12 row-descriptor cap)\n",prop); }
+ else plat_log("mods page All settings view skipped: %d mods over vis pool\n",nmods);
+ if(nmods+2<14){ title("UPDATES",nmods+2);
+   dataitem("A_DataItem_UpdCheck","Check for updates","Press A to check GitHub releases for the platform and mods.");
+   row("Check for updates","A_DataItem_UpdCheck",0,nmods+2,false);
+   for(size_t i=0;i<mods.size()&&i+1<12;i++){
+     std::string tag="A_DataItem_Upd"+std::to_string(i);
+     dataitem(tag,mods[i].display+" "+mods[i].version,"Installed version of "+mods[i].display+".");
+     row(mods[i].display+" "+mods[i].version,tag,(int)i+1,nmods+2,false); } }
+ else plat_log("mods page Updates view skipped: %d mods over vis pool\n",nmods);
+ if(nmods+3<14){ title("ABOUT",nmods+3);
+   const char* about[][2]={{"FH4 Mod Platform","Native mod platform for Forza Horizon 4, port of the FH3 Mod Platform."},
+     {"API version 2","Mods link the platform API: register, settings rows, SQL, hooks, own pages."},
+     {"Mods folder fh4-mods","Enable, disable and order mods in fh4-mods/mods.ini."},
+     {"Log fh4-mods/platform.log","Every platform step logs there; the log names any failing step."}};
+   for(int i=0;i<4;i++){ std::string tag="A_DataItem_About"+std::to_string(i);
+     dataitem(tag,about[i][0],about[i][1]); row(about[i][0],tag,i,nmods+3,false); } }
+ else plat_log("mods page About view skipped: %d mods over vis pool\n",nmods);
+ std::string xaml((const char*)kModsOptions,sizeof(kModsOptions));
+ auto replace=[&](const char* marker,const std::string& with){
+   size_t p=xaml.find(marker); if(p!=std::string::npos)xaml.replace(p,strlen(marker),with);
+   else plat_log("mods page generate: marker %s MISSING\n",marker); };
+ replace("<!--MODS_TITLES-->",titles);
+ replace("<!--MODS_DATAITEMS-->",items);
+ replace("<!--MODS_ROWS-->",rows);
+ write_if_missing(mediapc+L"\\UI\\Scenes\\Anthem\\A_ModsOptions.xaml",
+   (const unsigned char*)xaml.data(),xaml.size());
+ plat_log("mods page generated OWN A_ModsOptions.xaml: %d mods, xaml %d bytes\n",(int)mods.size(),(int)xaml.size());
+}
+// ---- Own page registration (proven 4.9.0 Mods page, generalized 5.0.0) ----
+// Own AVUI type + scene id (>453) + behavior + own transitions. No
+// HUD/Extras page stolen. Pages are declared in fh4-mods/pages.txt
+// (name|scene_id|behavior|type|transition|back_transition) because
+// registration must beat stateflow parse, long before mods load; the
+// Mods page is always declared first. Full recipe: docs/api.md.
+static unsigned char* g_own_base;
+struct OwnTrans{ void* vt; unsigned id; unsigned pad; char buf[16]; unsigned long long len; unsigned long long cap; unsigned dword30; unsigned pad2; };
+static void own_trans_init(OwnTrans* tr,void* vt,const char* name){
+ memset(tr,0,sizeof(*tr)); tr->vt=vt; size_t n=strlen(name);
+ memcpy(tr->buf,name,n+1); tr->len=n; tr->cap=15; }
+struct OwnPage{
+ std::string name,behavior,type_name,transition,back;
+ int scene=0; int index=0;
+ void* type=nullptr; void** page_vt=nullptr;
+ unsigned char entry[0x28]={}; void* base_node[3]={}; void* b_vt[18]={};
+ OwnTrans trans{}; OwnTrans trans_back{}; void* trans_vt[3]={};
+ volatile LONG early=0, ab=0, registered=0;
+};
+static std::vector<OwnPage*> g_own_pages;
+static volatile LONG g_own_manifest_read=0;
+static OwnPage* own_page_by_scene(int id){
+ for(auto* pg:g_own_pages) if(pg->scene==id) return pg; return nullptr; }
+static void read_own_pages_manifest(){
+ if(InterlockedCompareExchange(&g_own_manifest_read,1,0)!=0)return;
+ auto add=[&](const std::string& name,int scene,const std::string& beh,
+              const std::string& type,const std::string& tr,const std::string& back){
+   if((int)g_own_pages.size()>=4){ plat_log("own page %s over 4-page cap, skipped\n",name.c_str()); return; }
+   if(scene<=453){ plat_log("own page %s scene %d <=453 rejected (vanilla switch range)\n",name.c_str(),scene); return; }
+   OwnPage* pg=new OwnPage(); pg->name=name; pg->scene=scene; pg->behavior=beh;
+   pg->type_name=type; pg->transition=tr; pg->back=back; pg->index=(int)g_own_pages.size();
+   g_own_pages.push_back(pg);
+   plat_log("own page declared: %s scene=%d behavior=%s type=%s transition=%s back=%s\n",
+     name.c_str(),scene,beh.c_str(),type.c_str(),tr.c_str(),back.c_str()); };
+ add("ModsOptions",1000,"UIPageModsOptions","ModsOptions","mods_page","back");
+ FILE* f=_wfopen((g_mods_dir+L"\\pages.txt").c_str(),L"r");
+ if(!f){ plat_log("own pages: no pages.txt, Mods page only\n"); return; }
+ char line[512];
+ while(fgets(line,sizeof(line),f)){ std::string t=line;
+  while(!t.empty()&&(t.back()=='\n'||t.back()=='\r'||t.back()==' '))t.pop_back();
+  if(t.empty()||t[0]=='#'||t[0]==';')continue;
+  std::vector<std::string> p; size_t at=0;
+  while(true){size_t e=t.find('|',at);p.push_back(t.substr(at,e==std::string::npos?e:e-at));
+    if(e==std::string::npos)break;at=e+1;}
+  if(p.size()<6){ plat_log("own pages: bad line skipped: %s\n",t.c_str()); continue; }
+  if(p[0]=="ModsOptions")continue;
+  add(p[0],atoi(p[1].c_str()),p[2],p[3],p[4],p[5]); }
+ fclose(f);
+}
+extern "C" __declspec(dllexport) int FH4PlatformDeclareOwnPage(
+    const char* name,int scene_id,const char* behavior,const char* type_name,
+    const char* transition,const char* back_transition){
+ // Manifest-driven registration already ran by mod-init time; a late
+ // declaration cannot beat stateflow parse. Log honestly, do not fake it.
+ plat_log("FH4PlatformDeclareOwnPage(%s,%d) called late: declare in fh4-mods/pages.txt instead, not registered\n",
+   name?name:"?",scene_id);
+ (void)behavior;(void)type_name;(void)transition;(void)back_transition;
+ return 0;
+}
+template<int N> static void* own_gettype(){ return g_own_pages[N]->type; }
+template<int N> static void* own_trans_type(){ return g_own_pages[N]->type; }
+// Page vt copied at registration, BEFORE modscommand/platform hooks HUD
+// vt slots 176/182 in the static table. Refresh those two slots from the
+// static HUD vt at page creation (DataSource capture, B handling).
+static void refresh_own_page_vt(OwnPage* pg){
+ if(!pg->page_vt||!g_own_base)return;
+ void** hud=(void**)(g_own_base+0x508C950);
+ if(pg->page_vt[176]!=hud[176]||pg->page_vt[182]!=hud[182]){
+   plat_log("own page %s vt refresh slot176 %p->%p slot182 %p->%p\n",pg->name.c_str(),
+     pg->page_vt[176],hud[176],pg->page_vt[182],hud[182]);
+   pg->page_vt[176]=hud[176]; pg->page_vt[182]=hud[182]; }
+}
+template<int N> static void* own_page_factory(void** out){
+ OwnPage* pg=g_own_pages[N];
+ plat_log("own page factory ENTER %s out=%p\n",pg->name.c_str(),(void*)out);
+ typedef void* (*FactoryFn)(void**);
+ void* ret=((FactoryFn)(g_own_base+0x1C4FC90))(out);
+ void* page=out?*out:nullptr;
+ refresh_own_page_vt(pg);
+ if(page&&pg->page_vt){ *(void**)page=(void*)pg->page_vt; }
+ plat_log("own page factory: %s ret=%p page=%p vt=%p type=%p\n",pg->name.c_str(),ret,page,(void*)pg->page_vt,pg->type);
+ return ret;
+}
+// Scene descriptor: manager slot5 switch covers ids 1..453 only; a new
+// id gets a zeroed descriptor and UI slot68 calls creator +0x50
+// unconditionally (call to 0, 4.8.8 crash). Wrap slot5, fill our ids.
+template<int N> static void* own_scene_creator(void** out);
+static void* fill_own_descriptor(OwnPage* pg,void* desc){
+ if(!g_own_base)g_own_base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*NarrowAssignFn)(void*,const char*,unsigned long long);
+ typedef void* (*WideAssignFn)(void*,const wchar_t*,unsigned long long);
+ memset(desc,0,0x78);
+ *(unsigned*)desc=(unsigned)pg->scene;
+ *(unsigned long long*)((char*)desc+0x20)=15;
+ *(unsigned long long*)((char*)desc+0x40)=7;
+ *(unsigned long long*)((char*)desc+0x70)=15;
+ ((NarrowAssignFn)(g_own_base+0x2C7EE0))((char*)desc+0x08,pg->type_name.c_str(),pg->type_name.size());
+ std::wstring path=L"Anthem\\A_"+std::wstring(pg->name.begin(),pg->name.end());
+ ((WideAssignFn)(g_own_base+0x3A8890))((char*)desc+0x28,path.c_str(),path.size());
+ void* type=pg->type?pg->type:(void*)(g_own_base+0x7F0BB30);
+ if(!pg->type)plat_log("own descriptor %s: type not ready, HUD type fallback %p\n",pg->name.c_str(),type);
+ *(void**)((char*)desc+0x48)=type;
+ static void* creators[4]={(void*)own_scene_creator<0>,(void*)own_scene_creator<1>,
+                           (void*)own_scene_creator<2>,(void*)own_scene_creator<3>};
+ *(void**)((char*)desc+0x50)=creators[pg->index];
+ return desc;
+}
+template<int N> static void* own_scene_creator(void** out){
+ OwnPage* pg=g_own_pages[N];
+ plat_log("own scene creator ENTER %s out=%p\n",pg->name.c_str(),(void*)out);
+ if(!g_own_base)g_own_base=(unsigned char*)GetModuleHandleW(nullptr);
+ unsigned char* base=g_own_base;
+ typedef void* (*AllocFn)(unsigned long long,void*);
+ typedef void* (*CtorFn)(void*);
+ typedef void* (*NarrowAssignFn)(void*,const char*,unsigned long long);
+ typedef void* (*WideAssignFn)(void*,const wchar_t*,unsigned long long);
+ typedef void (*DtorFn)(void*);
+ void* type=pg->type?pg->type:(void*)(base+0x7F0BB30);
+ void* page=((AllocFn)(base+0x3B2B1F0))(0x400,type);
+ if(!page){ plat_log("own scene creator %s: alloc 0x400 FAILED\n",pg->name.c_str());
+   if(out)*out=nullptr; return out; }
+ ((CtorFn)(base+0x1C57500))(page);
+ refresh_own_page_vt(pg);
+ if(pg->page_vt)*(void**)page=(void*)pg->page_vt;
+ else plat_log("own scene creator %s: page_vt not ready, keeping HUD vt\n",pg->name.c_str());
+ unsigned char desc[0x78]; fill_own_descriptor(pg,desc);
+ *(unsigned*)((char*)page+0x198)=*(unsigned*)desc;
+ { unsigned long long len=*(unsigned long long*)(desc+0x18);
+   const char* src=*(unsigned long long*)(desc+0x20)>=0x10?*(const char**)(desc+0x08):(const char*)(desc+0x08);
+   ((NarrowAssignFn)(base+0x2C7EE0))((char*)page+0x1A0,src,len); }
+ { unsigned long long len=*(unsigned long long*)(desc+0x38);
+   const wchar_t* src=*(unsigned long long*)(desc+0x40)>=8?*(const wchar_t**)(desc+0x28):(const wchar_t*)(desc+0x28);
+   ((WideAssignFn)(base+0x3A8890))((char*)page+0x1C0,src,len); }
+ *(void**)((char*)page+0x1E0)=*(void**)(desc+0x48);
+ *(void**)((char*)page+0x1E8)=*(void**)(desc+0x50);
+ { unsigned long long len=*(unsigned long long*)(desc+0x68);
+   const char* src=*(unsigned long long*)(desc+0x70)>=0x10?*(const char**)(desc+0x58):(const char*)(desc+0x58);
+   ((NarrowAssignFn)(base+0x2C7EE0))((char*)page+0x1F0,src,len); }
+ ((DtorFn)(base+0x2C7E30))(desc+0x58);
+ ((DtorFn)(base+0x3A87C0))(desc+0x28);
+ ((DtorFn)(base+0x2C7E30))(desc+0x08);
+ if(out)*out=page;
+ *(int*)((char*)page+8)+=1;
+ if(--*(int*)((char*)page+8)==0)((void(*)(void*))(base+0x4B0570))(page);
+ plat_log("own scene creator: %s page=%p vt=%p type=%p scene=%d\n",pg->name.c_str(),page,*(void**)page,type,pg->scene);
+ return out;
+}
+typedef void* (*SceneDescFn)(void*,void*,int);
+static SceneDescFn g_mgr_slot5_orig=nullptr;
+static void* own_scene_desc_wrapper(void* mgr,void* desc,int id){
+ OwnPage* pg=desc?own_page_by_scene(id):nullptr;
+ if(pg){
+   plat_log("own scene descriptor wrapper ENTER mgr=%p desc=%p id=%d page=%s\n",mgr,desc,id,pg->name.c_str());
+   fill_own_descriptor(pg,desc);
+   plat_log("own scene descriptor filled: id=%u name=%s type=%p creator=%p\n",
+     *(unsigned*)desc,(const char*)((char*)desc+8),
+     *(void**)((char*)desc+0x48),*(void**)((char*)desc+0x50));
+   return desc;
+ }
+ return g_mgr_slot5_orig(mgr,desc,id);
+}
+static bool readable_ptr(const void* p,size_t n){
+ if(!p)return false;
+ MEMORY_BASIC_INFORMATION mbi;
+ if(!VirtualQuery(p,&mbi,sizeof(mbi)))return false;
+ if(mbi.State!=MEM_COMMIT)return false;
+ if(mbi.Protect&(PAGE_NOACCESS|PAGE_GUARD))return false;
+ return (const char*)p+n<=(const char*)mbi.BaseAddress+mbi.RegionSize;
+}
+static DWORD WINAPI mgr_hook_thread(LPVOID){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ if(!g_own_base)g_own_base=base;
+ plat_log("mgr hook waiting UI singleton 0x806E348 / manager [UI+0x68] (no game calls)\n");
+ int mismatch_logged=0;
+ for(int i=0;i<9600;i++){
+  void* ui=*(void* volatile*)(base+0x806E348);
+  void* mgr=nullptr;
+  if(readable_ptr(ui,0x70))mgr=*(void**)((char*)ui+0x68);
+  if(readable_ptr(mgr,8)){
+   void** vt=*(void***)mgr;
+   if(readable_ptr(vt,9*sizeof(void*))){
+    if(vt[5]==(void*)own_scene_desc_wrapper){
+     plat_log("mgr hook already installed mgr=%p vt=%p\n",mgr,(void*)vt); return 0; }
+    if(vt[5]==(void*)(base+0x174D770)){
+     void** copy=(void**)VirtualAlloc(nullptr,9*sizeof(void*),MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+     if(!copy){ plat_log("mgr hook VirtualAlloc FAILED err=%lu, skipped\n",GetLastError()); return 0; }
+     memcpy(copy,vt,9*sizeof(void*));
+     g_mgr_slot5_orig=(SceneDescFn)vt[5];
+     copy[5]=(void*)own_scene_desc_wrapper;
+     InterlockedExchangePointer((void* volatile*)mgr,copy);
+     plat_log("mgr hook installed after %dms ui=%p mgr=%p orig_vt=%p (static 0x4EEB708=%p match=%d) copy_vt=%p slot5 orig=%p wrapper=%p\n",
+       i*25,ui,mgr,(void*)vt,(void*)(base+0x4EEB708),vt==(void**)(base+0x4EEB708),
+       (void*)copy,(void*)g_mgr_slot5_orig,(void*)own_scene_desc_wrapper);
+     set_stage("platform","mgr-slot5-hooked");
+     return 0;
+    }
+    if(!mismatch_logged){ mismatch_logged=1;
+     plat_log("mgr hook: manager vt slot5 mismatch mgr=%p vt=%p slot5=%p expected=%p, still waiting\n",
+       mgr,(void*)vt,vt[5],(void*)(base+0x174D770)); }
+   }
+  }
+  if(i%400==399)plat_log("mgr hook still waiting %ds ui=%p mgr=%p\n",(i+1)*25/1000,ui,mgr);
+  Sleep(25);
+ }
+ plat_log("mgr hook TIMEOUT 240s, skipped, game continues vanilla\n");
+ return 0;
+}
+static void register_transition(void* type,OwnTrans* tr,const char* label){
+ typedef void* (*RegFn)(); typedef void* (*FindFn)(void*,void*,void**,void*);
+ // Insert 0x17706B0 takes FIVE args; 5th (stack) is the new tree node
+ // itself (vanilla 0x15D750). Omitting it corrupts the registry tree.
+ typedef void* (*InsertFn)(void*,void**,void*,void*,void*); typedef void (*PushFn)(void*,void**);
+ void* reg=((RegFn)(g_own_base+0x177BED0))();
+ void* key=type; void* keyptr=&key; void* out=nullptr; void* node=nullptr;
+ void* head=*(void**)reg; void* cur=*(void**)((char*)head+8); void* found=head;
+ while(!*(unsigned char*)((char*)cur+0x19)){
+   if(*(void**)((char*)cur+0x20)<type){ cur=*(void**)((char*)cur+0x10); }
+   else { found=cur; cur=*(void**)cur; } }
+ if(found!=head && type>=*(void**)((char*)found+0x20)) node=found;
+ if(!node){
+   void* tmp=((FindFn)(g_own_base+0x1A94580))(reg,g_own_base+0x50CBC1F,&keyptr,&out);
+   void* out2=nullptr;
+   ((InsertFn)(g_own_base+0x17706B0))(reg,&out2,found,(char*)tmp+0x20,tmp);
+   node=out2;
+   plat_log("transition registry: new node for %s type=%p node=%p\n",label,type,node);
+ }
+ if(!node || *(void**)((char*)node+0x20)!=type){
+   plat_log("transition registry: NODE KEY MISMATCH %s type=%p node=%p node_key=%p, push aborted\n",label,type,node,node?*(void**)((char*)node+0x20):nullptr);
+   return; }
+ void* trptr=tr;
+ ((PushFn)(g_own_base+0x1A955F0))((char*)node+0x28,&trptr);
+ plat_log("transition registered %s type=%p struct=%p node=%p node_key=%p name=%s len=%llu cap=%llu\n",label,type,(void*)tr,node,node?*(void**)((char*)node+0x20):nullptr,tr->buf,tr->len,tr->cap);
+}
+template<int N> static void* own_b_factory(void* b,void* out,void* node){
+ OwnPage* pg=g_own_pages[N];
+ plat_log("own behavior factory ENTER %s b=%p out=%p node=%p b30=%u node60=%u\n",pg->name.c_str(),b,out,node,
+   b?*(unsigned*)((char*)b+0x30):0,node?*(unsigned*)((char*)node+0x60):0);
+ if(*(unsigned*)((char*)b+0x30)!=*(unsigned*)((char*)node+0x60)) goto fail;
+ { typedef int (*CheckFn)(void*); if(!((CheckFn)(g_own_base+0x3737B0))(node)) goto fail; }
+ { typedef void* (*AllocFn)(unsigned long long); typedef void* (*CtorFn)(void*,int);
+   void* inst=((AllocFn)(g_own_base+0x27B2780))(0x140);
+   if(inst){ ((CtorFn)(g_own_base+0x2673400))(inst,pg->scene);
+     *(void**)inst=g_own_base+0x52BF688; }
+   unsigned char tmp[32]={}; *(void**)tmp=(void*)pg->entry;
+   typedef void* (*Alloc2Fn)(unsigned long long); typedef void (*AttachFn)(void*,void*);
+   void* rcobj=((Alloc2Fn)(g_own_base+0x27B2780))(0x20);
+   if(rcobj){ ((void(*)(void*,void*))(g_own_base+0x3FC5990))(rcobj,inst);
+     *(void**)rcobj=g_own_base+0x52B7A90;
+     void** rcvt=*(void***)rcobj; ((void(*)(void*))rcvt[2])(rcobj); }
+   *(void**)(tmp+8)=rcobj;
+   ((void(*)(void*))(g_own_base+0x3FC8FC0))(tmp);
+   ((AttachFn)(g_own_base+0x3FC57A0))(out,tmp);
+   void* rc=*(void**)(tmp+8);
+   plat_log("own behavior factory: %s inst=%p scene=%d\n",pg->name.c_str(),inst,pg->scene);
+   if(rc){ void** vt=*(void***)rc; ((void(*)(void*))vt[3])(rc); }
+   return out; }
+fail:
+ plat_log("own behavior factory FAILED check %s b=%p node=%p\n",pg->name.c_str(),b,node);
+ ((void(*)(void*))(g_own_base+0x3FC58C0))(out); return out;
+}
+static void attach_own_ab(OwnPage* pg,void* type_obj){
+ if(!type_obj||InterlockedCompareExchange(&pg->ab,1,0)!=0)return;
+ unsigned char* base=g_own_base;
+ typedef void* (*AllocFn)(unsigned long long);
+ void* a=((AllocFn)(base+0x27B2780))(0x30);
+ if(a)memset(a,0,0x30);
+ ((void(*)(void*))(base+0x35BF60))(a); *(void**)a=base+0x52BBA58;
+ ((void(*)(void*,void*))(base+0x3FFCB50))(type_obj,a);
+ memcpy(pg->b_vt,base+0x52A23F8,sizeof(pg->b_vt));
+ static void* factories[4]={(void*)own_b_factory<0>,(void*)own_b_factory<1>,
+                            (void*)own_b_factory<2>,(void*)own_b_factory<3>};
+ pg->b_vt[1]=factories[pg->index];
+ void* b=((AllocFn)(base+0x27B2780))(0x38);
+ ((void(*)(void*,int))(base+0x3FF1790))(b,0); *(void**)b=(void*)pg->b_vt;
+ ((void(*)(void*,void*))(base+0x3FFC030))(type_obj,b);
+ plat_log("own A/B attached early %s type_obj=%p A=%p B=%p Bvt=%p\n",pg->name.c_str(),type_obj,a,b,(void*)pg->b_vt);
+}
+// Behavior registration must beat stateflow parse. NO game calls while
+// waiting: poll memory only until the registry static is initialized
+// (guard epoch <0, head nonzero), then register on the static object,
+// never via its getter (races MSVC static init, game never starts).
+// Entry+0 base-node {0, GameStateBehavior entry, type_obj} or parse
+// silently drops the behavior (invisible page). A/B attach immediately.
+static void register_own_behavior_early(OwnPage* pg){
+ if(InterlockedCompareExchange(&pg->early,1,0)!=0)return;
+ g_own_base=(unsigned char*)GetModuleHandleW(nullptr);
+ unsigned char* base=g_own_base;
+ plat_log("own early behavior waiting registry static guard/head (no game calls) %s\n",pg->name.c_str());
+ for(int i=0;i<4800;i++){
+  int guard=*(volatile int*)(base+0x80D2E30);
+  void* head=*(void* volatile*)(base+0x80D2E20);
+  if(guard<0 && head){
+   plat_log("own early behavior registry ready after %dms guard=%d head=%p %s\n",i*5,guard,head,pg->name.c_str());
+   memset(pg->entry,0,sizeof(pg->entry));
+   *(int*)(pg->entry+0x18)=4;
+   typedef void (*RegisterFn)(void*,const char*,void*);
+   plat_log("own early behavior registering %s entry=%p\n",pg->behavior.c_str(),(void*)pg->entry);
+   ((RegisterFn)(base+0x3FC87C0))(base+0x80D2E20,pg->behavior.c_str(),pg->entry);
+   plat_log("own early behavior registered, making type_obj %s\n",pg->name.c_str());
+   typedef void* (*MakeTypeFn)(void*);
+   void* type_obj=((MakeTypeFn)(base+0x4004030))(pg->entry);
+   *(void**)(pg->entry+0x10)=type_obj;
+   pg->base_node[0]=nullptr; pg->base_node[1]=base+0x7E806E8;
+   pg->base_node[2]=type_obj; *(void**)pg->entry=(void*)pg->base_node;
+   plat_log("own early behavior type_obj=%p base_node=%p base_entry=%p %s\n",type_obj,(void*)pg->base_node,pg->base_node[1],pg->name.c_str());
+   attach_own_ab(pg,type_obj);
+   return;
+  }
+  if(i%1000==0 && i) plat_log("own early behavior still waiting %dms guard=%d head=%p %s\n",i*5,guard,head,pg->name.c_str());
+  Sleep(5);
+ }
+ plat_log("own early behavior TIMEOUT 24s, skipped, game continues vanilla %s\n",pg->name.c_str());
+}
+static void register_own_page(OwnPage* pg){
+ if(InterlockedCompareExchange(&pg->registered,1,0)!=0)return;
+ g_own_base=(unsigned char*)GetModuleHandleW(nullptr);
+ unsigned char* base=g_own_base;
+ pg->type=calloc(1,0xA0); memcpy(pg->type,base+0x7F0BB30,0xA0);
+ *(const char**)((char*)pg->type+0x90)=pg->type_name.c_str();
+ static void* factories[4]={(void*)own_page_factory<0>,(void*)own_page_factory<1>,
+                            (void*)own_page_factory<2>,(void*)own_page_factory<3>};
+ static void* gettypes[4]={(void*)own_gettype<0>,(void*)own_gettype<1>,
+                           (void*)own_gettype<2>,(void*)own_gettype<3>};
+ *(void**)((char*)pg->type+0x70)=factories[pg->index];
+ *(void**)((char*)pg->type+0x40)=nullptr;
+ pg->page_vt=(void**)malloc(196*sizeof(void*));
+ memcpy(pg->page_vt,base+0x508C950,196*sizeof(void*));
+ pg->page_vt[3]=gettypes[pg->index];
+ { typedef void* (*BaseFn)(int); typedef void (*RegTypeFn)(void*,const char*,void*,int,int,int);
+   void* basetype=((BaseFn)(base+0x1B16150))(0);
+   plat_log("own step1 type register: %s type=%p base=%p factory=%p\n",pg->name.c_str(),pg->type,basetype,factories[pg->index]);
+   ((RegTypeFn)(base+0x3B64EB0))(pg->type,pg->type_name.c_str(),basetype,0,0,0);
+   // Register zeroes inheritance bitset/depth; finalize already ran at
+   // static-init time. Re-run it or IsAssignableFrom rejects the type,
+   // XAML loader nulls root, GetType(null) crashes (4.8.9).
+   plat_log("own type bitset before finalize: %s %llX %llX depth=%u\n",pg->name.c_str(),
+     *(unsigned long long*)((char*)pg->type+0x20),
+     *(unsigned long long*)((char*)pg->type+0x28),
+     (unsigned)*(unsigned char*)((char*)pg->type+0x30));
+   ((void(*)(void*))(base+0x3B73FF0))(basetype);
+   plat_log("own type bitset after finalize: %s %llX %llX depth=%u (HUD %llX %llX depth=%u)\n",pg->name.c_str(),
+     *(unsigned long long*)((char*)pg->type+0x20),
+     *(unsigned long long*)((char*)pg->type+0x28),
+     (unsigned)*(unsigned char*)((char*)pg->type+0x30),
+     *(unsigned long long*)(base+0x7F0BB30+0x20),
+     *(unsigned long long*)(base+0x7F0BB30+0x28),
+     (unsigned)*(unsigned char*)(base+0x7F0BB30+0x30)); }
+ { typedef void* (*MapFn)(); typedef void** (*InsertFn)(void*,int*);
+   void* map=((MapFn)(base+0x1777F60))(); int id=pg->scene;
+   void** slot=((InsertFn)(base+0x1773F20))(map,&id);
+   plat_log("own step2 scene map: %s map=%p id=%d slot=%p old=%p\n",pg->name.c_str(),map,pg->scene,(void*)slot,slot?*slot:nullptr);
+   if(slot)*slot=pg->type; }
+ { void* type_obj=*(void**)(pg->entry+0x10);
+   if(!type_obj){
+     plat_log("own step3 behavior NOT early-registered, registering late (page may not open, no crash) %s\n",pg->name.c_str());
+     memset(pg->entry,0,sizeof(pg->entry));
+     *(int*)(pg->entry+0x18)=4;
+     typedef void (*RegisterFn)(void*,const char*,void*);
+     ((RegisterFn)(base+0x3FC87C0))(base+0x80D2E20,pg->behavior.c_str(),pg->entry);
+     typedef void* (*MakeTypeFn)(void*);
+     type_obj=((MakeTypeFn)(base+0x4004030))(pg->entry);
+     *(void**)(pg->entry+0x10)=type_obj;
+     plat_log("own step3 late behavior registered type_obj=%p %s\n",type_obj,pg->name.c_str());
+   }
+   if(!type_obj){ plat_log("own step3 type_obj still null, skipping A/B attach %s\n",pg->name.c_str()); }
+   else { if(!*(void**)pg->entry){ pg->base_node[0]=nullptr;
+     pg->base_node[1]=base+0x7E806E8; pg->base_node[2]=type_obj;
+     *(void**)pg->entry=(void*)pg->base_node; }
+     attach_own_ab(pg,type_obj);
+     plat_log("own step4 behavior type_obj=%p base_node=%p %s\n",type_obj,*(void**)pg->entry,pg->name.c_str()); } }
+ own_trans_init(&pg->trans,base+0x50CBC88,pg->transition.c_str());
+ register_transition(base+0x7F1C2E0,&pg->trans,pg->transition.c_str());
+ static void* transtypes[4]={(void*)own_trans_type<0>,(void*)own_trans_type<1>,
+                             (void*)own_trans_type<2>,(void*)own_trans_type<3>};
+ pg->trans_vt[0]=transtypes[pg->index];
+ pg->trans_vt[1]=base+0x1D46C50; pg->trans_vt[2]=base+0x1D46C70;
+ own_trans_init(&pg->trans_back,(void*)pg->trans_vt,pg->back.c_str());
+ register_transition(pg->type,&pg->trans_back,pg->back.c_str());
+ plat_log("OWN page registered: %s behavior=%s scene=%d type=%p\n",pg->name.c_str(),pg->behavior.c_str(),pg->scene,pg->type);
+ set_stage("platform","own-page-registered");
+}
+static DWORD WINAPI own_register_thread(LPVOID){
+ read_own_pages_manifest();
+ for(auto* pg:g_own_pages) register_own_behavior_early(pg);
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ for(int i=0;i<4800;i++){
+  void* tname=*(void**)(base+0x7F0BB30+0x90); void* tfac=*(void**)(base+0x7F0BB30+0x70);
+  if(tname&&tfac){
+   plat_log("own register gate open after %dms type_name=%p factory=%p\n",i*25,tname,tfac);
+   for(auto* pg:g_own_pages) register_own_page(pg);
+   return 0; }
+  if(i%200==0) plat_log("own register waiting %dms type_name=%p factory=%p\n",i*25,tname,tfac);
+  Sleep(25);
+ }
+ plat_log("own register gate TIMEOUT 120s, skipped, game continues vanilla\n");
+ return 0;
+}
+static DWORD WINAPI mediapc_thread(LPVOID){ set_stage("platform","mediapc-gen-start");
+ std::wstring m=g_dir+L"\\mediapc"; ensure_dir(m);
+ ensure_dir(m+L"\\UI"); ensure_dir(m+L"\\UI\\Scenes"); ensure_dir(m+L"\\UI\\Scenes\\Anthem"); ensure_dir(m+L"\\stateflow");
+ // 4.8.5: OWN Mods page. PauseMenu (Mods tile/tab) + A_ModsOptions (own
+ // scene) + own stateflow entries. HUD XAML override from <=4.7.2 deleted
+ // so the real HUD page is vanilla again.
+ // Delete stale borrowed files from earlier packages so they cannot load.
+ {
+  const wchar_t* stale[]={L"A_HUDOptions.xaml",L"A_PauseOptions.xaml",L"A_AudioOptions.xaml",L"A_AssistOptions.xaml",
+   L"A_AccessibilityOptions.xaml",L"A_VideoOptions.xaml",L"A_PCVideoOptions.xaml",
+   L"A_AdvancedControllerOptions.xaml",L"A_OnlineEventOptions.xaml",L"A_GameOptions.xaml"};
+  for(auto s:stale){ std::wstring p=m+L"\\UI\\Scenes\\Anthem\\"+s;
+   if(DeleteFileW(p.c_str())) plat_log("mediapc stale borrowed XAML deleted: %ls\n",s);
+   else if(GetLastError()!=ERROR_FILE_NOT_FOUND) plat_log("mediapc stale borrowed XAML delete FAILED: %ls err=%lu\n",s,GetLastError()); }
+ }
+ write_if_missing(m+L"\\UI\\Scenes\\Anthem\\A_PauseMenu.xaml",kPauseMenu,sizeof(kPauseMenu));
+ generate_mods_page(m);
+ // ForceSolo DISABLED in 4.2.4: both network stateflow overrides hung loading.
+ // Default off, no override is ever written; stale files are deleted on startup.
+ {
+   std::wstring ini=g_dir+L"\\fh4-mods\\mods.ini";
+   int solo=GetPrivateProfileIntW(L"platform",L"ForceSolo",0,ini.c_str());
+   plat_log("force solo: %s (default OFF, overrides removed in 4.2.4)\n",solo?"ON-requested-but-ignored":"OFF");
+   DeleteFileW((m+L"\\stateflow\\network_freeroam_states.xml").c_str());
+   DeleteFileW((m+L"\\stateflow\\network_matchmaking.xml").c_str());
+ }
+ // 4.8.5: own stateflow entries only (show_mods_options + mods_page exit);
+ // vanilla files plus those additions, nothing else changed.
+ write_if_missing(m+L"\\stateflow\\pause.xml",kPauseStateflow,sizeof(kPauseStateflow));
+ write_if_missing(m+L"\\stateflow\\ui_screens.xml",kUiScreensStateflow,sizeof(kUiScreensStateflow));
+ plat_log("mediapc own stateflow written: pause.xml %d ui_screens.xml %d\n",(int)sizeof(kPauseStateflow),(int)sizeof(kUiScreensStateflow));
+ g_mediapc_logged=0; log_mediapc_walk(m,L"",0);
+ plat_log("mediapc file list end: %d files\n",g_mediapc_logged);
+ set_stage("platform","mediapc-gen-end idle"); return 0;
+}
+static void hot_reload(){
+ plat_log("hot reload (F9) requested\n");
+ // 5.1.3: drop callback pointers into mod DLLs before unloading, or
+ // the next hotkey/command/row-write calls freed code. 5.1.4: only
+ // entries whose function pointer lives in a DLL that actually
+ // unloads (has FH4ModShutdown) are dropped; a mod without shutdown
+ // stays loaded and keeps its callbacks. Interfaces still clear
+ // wholesale: the pointer may be heap, ownership is unprovable.
+ // Reloaded mods re-register from FH4ModInit.
+ { std::vector<HMODULE> unloading;
+   for(auto&lm:g_loaded)
+     if(GetProcAddress(lm.handle,"FH4ModShutdown")) unloading.push_back(lm.handle);
+   auto in_unloading=[&](const void* p){
+     if(!p)return true;
+     MEMORY_BASIC_INFORMATION mbi;
+     if(!VirtualQuery(p,&mbi,sizeof(mbi)))return true; // unprovable: drop
+     for(HMODULE h:unloading) if((HMODULE)mbi.AllocationBase==h)return true;
+     return false; };
+   int hk0=(int)g_hotkeys.size(), cm0=(int)g_commands.size(),
+       ifc=(int)g_interfaces.size(), rows_nulled=0;
+   g_hotkeys.erase(std::remove_if(g_hotkeys.begin(),g_hotkeys.end(),
+     [&](const Hotkey& h){ return in_unloading((const void*)h.cb); }),g_hotkeys.end());
+   for(auto it=g_commands.begin();it!=g_commands.end();)
+     if(in_unloading((const void*)it->second)) it=g_commands.erase(it); else ++it;
+   g_interfaces.clear();
+   for(auto&r:g_setting_rows) if(r.cb&&in_unloading((const void*)r.cb)){ r.cb=nullptr; rows_nulled++; }
+   plat_log("hot reload registries: unloading=%d hotkeys %d->%d commands %d->%d interfaces cleared=%d row-callbacks nulled=%d\n",
+     (int)unloading.size(),hk0,(int)g_hotkeys.size(),cm0,(int)g_commands.size(),ifc,rows_nulled); }
+ for(auto &lm:g_loaded){
+  auto shut=(void(*)())GetProcAddress(lm.handle,"FH4ModShutdown");
+  if(!shut){plat_log("hot reload skipped (no FH4ModShutdown): %ls\n",lm.dll.c_str());continue;}
+  shut(); FreeLibrary(lm.handle);
+  std::wstring mp=g_mods_dir+L"\\"+lm.dll; lm.handle=LoadLibraryW(mp.c_str());
+  plat_log("hot reload: %ls -> %s\n",lm.dll.c_str(),lm.handle?"ok":"FAILED");
+  if(lm.handle){auto init=(void(*)(const char*))GetProcAddress(lm.handle,"FH4ModInit");
+   if(init){char b[MAX_PATH];WideCharToMultiByte(CP_UTF8,0,g_mods_dir.c_str(),-1,b,MAX_PATH,nullptr,nullptr);init(b);}}
+ }
+}
+// Update check (5.1.3): GitHub releases/latest per registered repo
+// plus the platform repo, on a worker thread (never blocks the game).
+// Result lands in fh4-mods/updates.txt and the log, per repo.
+static std::string github_latest_tag(const std::string& repo){
+ std::wstring path=L"/repos/"+std::wstring(repo.begin(),repo.end())+L"/releases/latest";
+ HINTERNET ses=WinHttpOpen(L"FH4ModPlatform",WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+   WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+ if(!ses)return "";
+ // 5.1.4: bounded waits (resolve/connect/send/receive ms) so a hung
+ // network cannot stall the update thread forever.
+ if(!WinHttpSetTimeouts(ses,5000,5000,5000,10000))
+   plat_log("update check: WinHttpSetTimeouts FAILED err=%lu\n",GetLastError());
+ HINTERNET con=WinHttpConnect(ses,L"api.github.com",INTERNET_DEFAULT_HTTPS_PORT,0);
+ HINTERNET req=con?WinHttpOpenRequest(con,L"GET",path.c_str(),nullptr,
+   WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE):nullptr;
+ std::string body;
+ if(req&&WinHttpSendRequest(req,WINHTTP_NO_ADDITIONAL_HEADERS,0,
+      WINHTTP_NO_REQUEST_DATA,0,0,0)&&WinHttpReceiveResponse(req,nullptr)){
+   char buf[4096]; DWORD got=0;
+   while(WinHttpReadData(req,buf,sizeof(buf),&got)&&got>0){ body.append(buf,got); got=0; }
+ }
+ if(req)WinHttpCloseHandle(req); if(con)WinHttpCloseHandle(con); WinHttpCloseHandle(ses);
+ size_t t=body.find("\"tag_name\""); if(t==std::string::npos)return "";
+ size_t a=body.find('"',body.find(':',t)+1); if(a==std::string::npos)return "";
+ size_t b=body.find('"',a+1); if(b==std::string::npos)return "";
+ return body.substr(a+1,b-a-1);
+}
+static volatile LONG g_update_inflight=0; // 5.1.5: one check at a time
+static DWORD WINAPI update_thread(LPVOID){
+ struct Item{std::string name,version,repo;};
+ std::vector<Item> items={{"FH4 Mod Platform",FH4PlatformVersion(),"Levilente/FH4_Mod_Platform"}};
+ for(auto&m:g_mods_registered) if(!m.repo.empty()) items.push_back({m.name,m.version,m.repo});
+ FILE*f=_wfopen((g_mods_dir+L"\\updates.txt").c_str(),L"w");
+ for(auto&it:items){
+   std::string tag=github_latest_tag(it.repo);
+   if(tag.empty()){ plat_log("update check %s (%s): no release / network error\n",it.name.c_str(),it.repo.c_str());
+     if(f)fprintf(f,"%s %s repo=%s latest=unknown\n",it.name.c_str(),it.version.c_str(),it.repo.c_str()); continue; }
+   std::string latest=(!tag.empty()&&tag[0]=='v')?tag.substr(1):tag;
+   bool newer=latest!=it.version;
+   plat_log("update check %s: installed=%s latest=%s %s\n",it.name.c_str(),it.version.c_str(),latest.c_str(),
+     newer?"UPDATE AVAILABLE":"up to date");
+   if(f)fprintf(f,"%s %s repo=%s latest=%s %s\n",it.name.c_str(),it.version.c_str(),it.repo.c_str(),
+     latest.c_str(),newer?"UPDATE AVAILABLE":"up to date");
+ }
+ if(f)fclose(f);
+ plat_log("update check done: %d repos, fh4-mods/updates.txt\n",(int)items.size());
+ InterlockedExchange(&g_update_inflight,0);
+ return 0;
+}
+extern "C" __declspec(dllexport) void FH4PlatformCheckUpdates(){
+ // 5.1.5: in-flight guard; a second press while a check runs logs
+ // and returns instead of racing updates.txt / doubling requests.
+ if(InterlockedCompareExchange(&g_update_inflight,1,0)!=0){
+   plat_log("update check already in flight, second request ignored\n"); return; }
+ plat_log("update check started (GitHub releases, worker thread)\n");
+ HANDLE t=CreateThread(nullptr,0,update_thread,nullptr,0,nullptr);
+ if(t)CloseHandle(t);
+ else { InterlockedExchange(&g_update_inflight,0);
+   plat_log("update check thread FAILED err=%lu\n",GetLastError()); }
+}
+extern "C" __declspec(dllexport) void FH4PlatformSaveSnapshot(){
+ SYSTEMTIME st; GetLocalTime(&st); wchar_t ts[64]; _snwprintf(ts,64,L"%04d%02d%02d-%02d%02d%02d",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond);
+ std::wstring dir=g_mods_dir+L"\\snapshots"; ensure_dir(dir); dir+=L"\\"; dir+=ts; ensure_dir(dir);
+ const wchar_t* pats[]={L"\\*.ini",L"\\*.sql",L"\\*.txt"};
+ for(auto pat:pats){WIN32_FIND_DATAW fd;HANDLE h=FindFirstFileW((g_mods_dir+pat).c_str(),&fd);
+  if(h!=INVALID_HANDLE_VALUE){do{CopyFileW((g_mods_dir+L"\\"+fd.cFileName).c_str(),(dir+L"\\"+fd.cFileName).c_str(),FALSE);}while(FindNextFileW(h,&fd));FindClose(h);}}
+ plat_log("save snapshot written: %ls (mod config; game save path unconfirmed)\n",dir.c_str());
+}
+// Generic upgrade row. extra_cols/vals may be empty; id must be caller-stable.
+extern "C" __declspec(dllexport) const char* FH4PlatformUpgradeOwnerCol(const char* table){
+ static const std::map<std::string,const char*> owners={
+  {"List_UpgradeAntiSwayFront","Ordinal"},{"List_UpgradeAntiSwayRear","Ordinal"},
+  {"List_UpgradeBrakes","Ordinal"},{"List_UpgradeCarBody","Ordinal"},
+  {"List_UpgradeCarBodyChassisStiffness","CarbodyId"},
+  {"List_UpgradeCarBodyFrontBumper","CarBodyID"},{"List_UpgradeCarBodyHood","CarBodyID"},
+  {"List_UpgradeCarBodyRearBumper","CarBodyID"},{"List_UpgradeCarBodySideSkirt","CarBodyID"},
+  {"List_UpgradeCarBodyTireWidthFront","CarBodyId"},{"List_UpgradeCarBodyTireWidthRear","CarBodyId"},
+  {"List_UpgradeCarBodyTrackSpacingFront","CarBodyId"},{"List_UpgradeCarBodyTrackSpacingRear","CarBodyId"},
+  {"List_UpgradeCarBodyWeight","CarBodyId"},{"List_UpgradeDrivetrain","Ordinal"},
+  {"List_UpgradeDrivetrainClutch","DrivetrainID"},{"List_UpgradeDrivetrainDifferential","DrivetrainID"},
+  {"List_UpgradeDrivetrainDriveline","DrivetrainId"},{"List_UpgradeDrivetrainTransmission","DrivetrainID"},
+  {"List_UpgradeEngine","Ordinal"},{"List_UpgradeEngineCSC","EngineID"},
+  {"List_UpgradeEngineCamshaft","EngineID"},{"List_UpgradeEngineDSC","EngineID"},
+  {"List_UpgradeEngineDisplacement","EngineID"},{"List_UpgradeEngineExhaust","EngineID"},
+  {"List_UpgradeEngineFlywheel","EngineID"},{"List_UpgradeEngineFuelSystem","EngineID"},
+  {"List_UpgradeEngineIgnition","EngineID"},{"List_UpgradeEngineIntake","EngineID"},
+  {"List_UpgradeEngineIntercooler","EngineID"},{"List_UpgradeEngineManifold","EngineID"},
+  {"List_UpgradeEngineOilCooling","EngineID"},{"List_UpgradeEnginePistonsCompression","EngineID"},
+  {"List_UpgradeEngineRestrictorPlate","EngineID"},{"List_UpgradeEngineTurboQuad","EngineID"},
+  {"List_UpgradeEngineTurboSingle","EngineID"},{"List_UpgradeEngineTurboTwin","EngineID"},
+  {"List_UpgradeEngineValves","EngineID"},{"List_UpgradeMotor","Ordinal"},
+  {"List_UpgradeMotorParts","MotorID"},{"List_UpgradeRearWing","Ordinal"},
+  {"List_UpgradeRimSizeFront","Ordinal"},{"List_UpgradeRimSizeRear","Ordinal"},
+  {"List_UpgradeSpringDamper","Ordinal"},{"List_UpgradeTireCompound","Ordinal"}};
+ auto it=owners.find(table?table:"");
+ return it==owners.end()?"":it->second;
+}
+static std::string sql_escape(const char* t){
+ std::string o; for(const char* p=t?t:"";*p;p++){ if(*p=='\'')o+="''"; else o+=*p; } return o; }
+extern "C" __declspec(dllexport) void FH4PlatformAddUpgradeDisplay(int type_id,int level,
+    const char* name,const char* description,int sort_order){
+ char sql[2048];
+ _snprintf(sql,sizeof(sql),
+  "INSERT OR REPLACE INTO Upgrades (id,TypeId,IsException,Name,Level,SortOrder,Description,IconPath,ImagePath) "
+  "VALUES (%d,%d,0,'%s',%d,%d,'%s','','')",
+  900000+type_id*100+level,type_id,sql_escape(name).c_str(),level,sort_order,
+  sql_escape(description).c_str());
+ plat_log("add upgrade display type=%d level=%d name=%s\n",type_id,level,name?name:"");
+ FH4PlatformAddSql(sql);
+}
+extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,const char* owner_col,long long id,long long owner,int level,int price,const char* extra_cols,const char* extra_vals){
+ if(!table||strncmp(table,"List_Upgrade",12)!=0||!FH4PlatformUpgradeOwnerCol(table)[0]){
+   plat_log("add upgrade REJECTED unknown table: %s\n",table?table:"(null)"); return; }
+ if(!owner_col||!owner_col[0])owner_col=FH4PlatformUpgradeOwnerCol(table);
+ plat_log("add upgrade %s owner_col=%s id=%lld owner=%lld level=%d price=%d\n",
+   table,owner_col,id,owner,level,price);
+ char sql[2048];
+ if(extra_cols&&extra_cols[0]) _snprintf(sql,sizeof(sql),"INSERT OR REPLACE INTO %s (Id,%s,Level,IsStock,Price,%s) VALUES (%lld,%lld,%d,0,%d,%s)",table,owner_col,extra_cols,id,owner,level,price,extra_vals);
+ else _snprintf(sql,sizeof(sql),"INSERT OR REPLACE INTO %s (Id,%s,Level,IsStock,Price) VALUES (%lld,%lld,%d,0,%d)",table,owner_col,id,owner,level,price);
+ FH4PlatformAddSql(sql);
+}
+
+// ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
+static std::string g_mods_dir_a;
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.5"; }
+extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
+extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
+ if(g_mods_dir_a.empty()){
+   char buf[MAX_PATH];
+   WideCharToMultiByte(CP_UTF8,0,g_mods_dir.c_str(),-1,buf,MAX_PATH,nullptr,nullptr);
+   g_mods_dir_a=buf; }
+ return g_mods_dir_a.c_str(); }
+extern "C" __declspec(dllexport) int FH4PlatformIniInt(const char* file,const char* section,const char* key,int def){
+ std::wstring ini=g_mods_dir+L"\\"+std::wstring(file,file+strlen(file));
+ std::wstring sec(section,section+strlen(section)), k(key,key+strlen(key));
+ return GetPrivateProfileIntW(sec.c_str(),k.c_str(),def,ini.c_str()); }
+extern "C" __declspec(dllexport) void FH4PlatformIniSetInt(const char* file,const char* section,const char* key,int v){
+ std::wstring ini=g_mods_dir+L"\\"+std::wstring(file,file+strlen(file));
+ std::wstring sec(section,section+strlen(section)), k(key,key+strlen(key));
+ wchar_t buf[32]; _snwprintf(buf,32,L"%d",v);
+ WritePrivateProfileStringW(sec.c_str(),k.c_str(),buf,ini.c_str()); }
+extern "C" __declspec(dllexport) void* FH4PlatformHookVtableSlot(unsigned vtable_rva,int slot,void* fn){
+ register_hook("vtable-slot",((unsigned long long)vtable_rva<<16)|(unsigned)slot,fn);
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void** p=(void**)(base+vtable_rva)+slot;
+ void* orig=*p; DWORD old=0;
+ if(!VirtualProtect(p,8,PAGE_READWRITE,&old)){
+   plat_log("hook vtable slot FAILED vt=0x%X slot=%d err=%lu\n",vtable_rva,slot,GetLastError());
+   return nullptr; }
+ *p=fn; VirtualProtect(p,8,old,&old);
+ plat_log("hook vtable slot vt=0x%X slot=%d orig=%p fn=%p\n",vtable_rva,slot,orig,fn);
+ return orig; }
+extern "C" __declspec(dllexport) void FH4PlatformSwapDescriptor(unsigned rva,void* getter,void* setter,void** orig_getter,void** orig_setter){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ if(orig_getter)*orig_getter=*(void**)(base+rva+0x40);
+ if(orig_setter)*orig_setter=*(void**)(base+rva+0x48);
+ if(getter)*(void**)(base+rva+0x40)=getter;
+ if(setter)*(void**)(base+rva+0x48)=setter; }
+extern "C" __declspec(dllexport) void FH4PlatformRestoreDescriptor(unsigned rva,void* orig_getter,void* orig_setter){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ if(orig_getter)*(void**)(base+rva+0x40)=orig_getter;
+ if(orig_setter)*(void**)(base+rva+0x48)=orig_setter; }
+extern "C" __declspec(dllexport) void* FH4PlatformBoxInt(void* out,int v){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*BoxFn)(void*,int*); ((BoxFn)(base+0x697AD0))(out,&v); return out; }
+// Boxed bool singletons (dump: bool getters call 0x564280 true /
+// 0x563F90 false, refcount at +8, net +1 into out), for bool-typed
+// descriptor getters.
+extern "C" __declspec(dllexport) void* FH4PlatformBoxBool(void* out,int v){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*BoolFn)();
+ void* obj=((BoolFn)(base+(v?0x564280:0x563F90)))();
+ if(obj) InterlockedIncrement((LONG*)((char*)obj+8));
+ if(out) *(void**)out=obj;
+ return out; }
+extern "C" __declspec(dllexport) void FH4PlatformRaiseProperty(void* ds,unsigned rva){
+ if(!ds)return;
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void (*RaiseFn)(void*,void*);
+ ((RaiseFn)(base+0x1AB39A0))(ds,base+rva+0x20); }
+// Command binding: delegate command returned directly in out with net +1
+// refcount, cached per page, old delegates leaked. NEVER write the
+// delegate into a page slot (4.2.6 slot-overwrite crash).
+struct CmdBinding{ unsigned desc; void (*handler)(void*,void*); void* page; void* cmd; void* orig_getter; void* getter; volatile LONG installed; };
+static std::vector<CmdBinding*> g_cmd_bindings;
+static void* cmd_binding_getter(CmdBinding* b,void* out,void* obj){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ plat_log("cmd getter desc=0x%X obj=%p cached_page=%p cached_cmd=%p\n",b->desc,obj,b->page,b->cmd);
+ if(obj&&b->page!=obj){
+   struct PMF{void* fn;int adj;int pad;}; PMF pmf{(void*)b->handler,0,0};
+   void* cmd=nullptr;
+   typedef void* (*MakeDelegate)(void**,void*,PMF*);
+   ((MakeDelegate)(base+0x1D48780))(&cmd,obj,&pmf);
+   plat_log("delegate cmd desc=0x%X %p page %p (returned directly, page slot untouched)\n",b->desc,cmd,obj);
+   if(cmd){ b->page=obj; b->cmd=cmd; } }
+ if(out){ *(void**)out=b->cmd;
+   if(b->cmd) InterlockedIncrement((LONG*)((char*)b->cmd+8)); }
+ return out; }
+template<int N> static void* cmd_getter_n(void* out,void*,void* obj){
+ return cmd_binding_getter(g_cmd_bindings[N],out,obj); }
+extern "C" __declspec(dllexport) void FH4PlatformBindCommand(unsigned desc,void (*handler)(void*,void*)){
+ static void* getters[16]={(void*)cmd_getter_n<0>,(void*)cmd_getter_n<1>,(void*)cmd_getter_n<2>,(void*)cmd_getter_n<3>,
+  (void*)cmd_getter_n<4>,(void*)cmd_getter_n<5>,(void*)cmd_getter_n<6>,(void*)cmd_getter_n<7>,
+  (void*)cmd_getter_n<8>,(void*)cmd_getter_n<9>,(void*)cmd_getter_n<10>,(void*)cmd_getter_n<11>,
+  (void*)cmd_getter_n<12>,(void*)cmd_getter_n<13>,(void*)cmd_getter_n<14>,(void*)cmd_getter_n<15>};
+ if((int)g_cmd_bindings.size()>=16){ plat_log("bind command desc=0x%X rejected: 16-binding cap\n",desc); return; }
+ CmdBinding* b=new CmdBinding{desc,handler,nullptr,nullptr,nullptr,nullptr,0};
+ int idx=(int)g_cmd_bindings.size(); b->getter=getters[idx]; if(idx==0)g_cmd_bindings.reserve(16); g_cmd_bindings.push_back(b);
+ // 5.0.1: descriptor may be uninitialized at DllMain (orig_getter=0 in
+ // 5.0.0 log); game static init then overwrote our hijack -> EXTRAS.
+ // Watchdog polls until vanilla getter appears, hijacks then, and
+ // re-asserts if overwritten again. No game calls while waiting.
+ static volatile LONG wd=0;
+ if(InterlockedCompareExchange(&wd,1,0)==0){
+   HANDLE t=CreateThread(nullptr,0,[](LPVOID)->DWORD{
+     ULONGLONG t0=GetTickCount64();
+     for(;;){
+       unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+       for(size_t bi=0;bi<g_cmd_bindings.size();bi++){ auto* bb=g_cmd_bindings[bi];
+         void** slot=(void**)(base+bb->desc+0x40);
+         void* cur=*slot;
+         if(cur&&cur!=bb->getter){
+           bb->orig_getter=cur; *slot=bb->getter;
+           InterlockedExchange(&bb->installed,1);
+           plat_log("bind command desc=0x%X installed after %llums orig_getter=%p\n",
+             bb->desc,(unsigned long long)(GetTickCount64()-t0),cur); } }
+       Sleep(GetTickCount64()-t0<30000?5:250); }
+     return 0; },nullptr,0,nullptr);
+   if(t)CloseHandle(t); }
+ plat_log("bind command desc=0x%X handler=%p queued (watchdog installs at descriptor init)\n",desc,(void*)handler); }
+extern "C" __declspec(dllexport) void* FH4PlatformFindTransition(unsigned owner_type_rva,const char* name){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*RegFn)(); void* reg=((RegFn)(base+0x177BED0))();
+ if(!reg||IsBadReadPtr(reg,8)){ plat_log("find transition %s: registry bad\n",name); return nullptr; }
+ void* type=base+owner_type_rva; void* head=*(void**)reg;
+ if(!head||IsBadReadPtr(head,0x28)){ plat_log("find transition %s: head bad %p\n",name,head); return nullptr; }
+ void* cur=*(void**)((char*)head+8); void* found=head; int steps=0;
+ while(cur&&!IsBadReadPtr(cur,0x28)&&!*(unsigned char*)((char*)cur+0x19)&&steps++<10000){
+   if(*(void**)((char*)cur+0x20)<type) cur=*(void**)((char*)cur+0x10);
+   else { found=cur; cur=*(void**)cur; } }
+ if(found==head||IsBadReadPtr(found,0x38)||type<*(void**)((char*)found+0x20)){
+   plat_log("find transition %s: node NOT FOUND steps=%d\n",name,steps); return nullptr; }
+ void** vec=*(void***)((char*)found+0x28); void** end=*(void***)((char*)found+0x30);
+ if(!vec||!end||end<vec||end-vec>4096||IsBadReadPtr(vec,(size_t)((end-vec)*8))){
+   plat_log("find transition %s: vector bad\n",name); return nullptr; }
+ size_t want=strlen(name);
+ for(void** it=vec;it<end;it++){ void* tr=*it;
+   if(!tr||IsBadReadPtr(tr,0x38))continue;
+   unsigned long long len=*(unsigned long long*)((char*)tr+0x20);
+   unsigned long long cap=*(unsigned long long*)((char*)tr+0x28);
+   const char* nm=cap>15?*(const char**)((char*)tr+0x10):(const char*)((char*)tr+0x10);
+   if(len>128||!nm||IsBadReadPtr(nm,(size_t)len+1))continue;
+   if(len==want&&!memcmp(nm,name,want)){
+     plat_log("find transition %s: struct=%p id=%u\n",name,tr,*(unsigned*)((char*)tr+8));
+     return tr; } }
+ plat_log("find transition %s: NOT FOUND in vector count=%lld\n",name,(long long)(end-vec));
+ return nullptr; }
+extern "C" __declspec(dllexport) int FH4PlatformFireTransition(void* page,void* trans){
+ if(!page||!trans){ plat_log("fire transition rejected page=%p trans=%p\n",page,trans); return 0; }
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void* cmd=nullptr;
+ typedef void* (*MakeTrans)(void*,void**,void*);
+ ((MakeTrans)(base+0x1F7BB60))(page,&cmd,trans);
+ plat_log("fire transition id=%u cmd=%p page=%p\n",*(unsigned*)((char*)trans+8),cmd,page);
+ if(!cmd)return 0;
+ void* iface=(char*)cmd+0x20; void** vt=*(void***)iface;
+ typedef void (*ExecFn)(void*,void*); ((ExecFn)vt[1])(iface,nullptr);
+ plat_log("fire transition executed id=%u\n",*(unsigned*)((char*)trans+8));
+ return 1; }
+extern "C" __declspec(dllexport) void* FH4PlatformMakeLiteral(const wchar_t* text){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*AllocFn)(size_t); typedef void* (*CtorFn)(void*,const wchar_t*,int);
+ void* o=((AllocFn)(base+0x27B2780))(0x18); if(!o)return nullptr;
+ return ((CtorFn)(base+0x37D2320))(o,text,-1); }
+extern "C" __declspec(dllexport) void* FH4PlatformMakeLoc(const char* table,unsigned hash){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void (*LocFn)(void**,const char*,unsigned);
+ void* o=nullptr; ((LocFn)(base+0x37D3A50))(&o,table,hash); return o; }
+extern "C" __declspec(dllexport) void FH4PlatformStringAddRef(void* o){
+ if(o){ void** vt=*(void***)o; ((void(*)(void*))vt[0x10/8])(o); } }
+extern "C" __declspec(dllexport) void FH4PlatformStringRelease(void* o){
+ if(o){ void** vt=*(void***)o; ((void(*)(void*))vt[0x18/8])(o); } }
+extern "C" __declspec(dllexport) void* FH4PlatformMakePopupItem(int id,const wchar_t* text){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void* label=FH4PlatformMakeLiteral(text);
+ void* item=((void*(*)(size_t,void*))(base+0x3B2B1F0))(0x58,((void*(*)())(base+0x1894C60))());
+ plat_log("popup item id=%d label=%p item=%p\n",id,label,item);
+ if(!item||!label)return nullptr;
+ FH4PlatformStringAddRef(label); void* shared=label;
+ ((void(*)(void*,int,void*,int))(base+0x1877460))(item,id,&shared,0);
+ FH4PlatformStringRelease(label);
+ plat_log("popup item done id=%d vt=%p\n",id,*(void**)item);
+ return item; }
+static void decref_obj(void* o){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ if(o&&--*(int*)((char*)o+8)==0)((void(*)(void*))(base+0x4B0570))(o); }
+extern "C" __declspec(dllexport) void* FH4PlatformShowConfirmPopup(
+    void* page,const wchar_t* title_text,const wchar_t* msg_text,
+    int yes_id,int no_id,void* record){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void (*AppendFn)(void*,int,void*);
+ AppendFn append=(AppendFn)(base+0x1755B90);
+ void* title=FH4PlatformMakeLiteral(title_text);
+ void* msg=FH4PlatformMakeLiteral(msg_text);
+ plat_log("confirm step1 literal title=%p msg=%p\n",title,msg);
+ void* list=nullptr;
+ ((void*(*)(void**))(base+0x1699600))(&list);
+ plat_log("confirm step2 list=%p vt=%p\n",list,list?*(void**)list:nullptr);
+ if(!list){ FH4PlatformStringRelease(title); FH4PlatformStringRelease(msg); return nullptr; }
+ void* yes=FH4PlatformMakePopupItem(yes_id,L"Yes");
+ void* no=FH4PlatformMakePopupItem(no_id,L"No");
+ if(!yes||!no){ FH4PlatformStringRelease(title); FH4PlatformStringRelease(msg); return nullptr; }
+ int prop=*(int*)(*(char**)((char*)list+0x48)+0x28);
+ plat_log("confirm step3 append YES prop=%d\n",prop);
+ append(list,prop,yes); decref_obj(yes);
+ prop=*(int*)(*(char**)((char*)list+0x48)+0x28);
+ plat_log("confirm step4 append NO prop=%d\n",prop);
+ append(list,prop,no); decref_obj(no);
+ FH4PlatformStringAddRef(title); FH4PlatformStringAddRef(msg);
+ typedef void* (*ShowFn)(void*,void*,void*,void*);
+ void* confirm=((ShowFn)(base+0x1C79CF0))(page,&title,&msg,(char*)list+0x30);
+ plat_log("confirm step5 popup=%p\n",confirm);
+ FH4PlatformStringRelease(title); FH4PlatformStringRelease(msg);
+ if(!confirm){ decref_obj(list); return nullptr; }
+ ((void(*)(void*,int))(base+0x1DE2440))(confirm,6);
+ plat_log("confirm step6 help buttons set\n");
+ char* cl=(char*)calloc(1,0x40);
+ *(void**)(cl+0x00)=base+0x5045C00;
+ *(void**)(cl+0x08)=page;
+ *(void**)(cl+0x10)=confirm;
+ *(void**)(cl+0x18)=record;
+ *(void**)(cl+0x38)=cl;
+ plat_log("confirm step7 closure=%p manager=%p\n",(void*)cl,*(void**)(cl+0x38));
+ ((void(*)(void*,int,void*,int))(base+0x1DE2350))(confirm,2,cl,1);
+ plat_log("confirm step8 closure registered, Yes/No rows shown\n");
+ decref_obj(list);
+ return confirm; }
+static void* career_obj(){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*ObjFn)(); return ((ObjFn)(base+0x1C60730))(); }
+extern "C" __declspec(dllexport) int FH4PlatformCreditsGet(){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void* career=career_obj();
+ if(!career||IsBadReadPtr(career,0x50))return -1;
+ return ((int(*)(void*))(base+0x278D090))(career); }
+extern "C" __declspec(dllexport) int FH4PlatformCreditsAdd(int amount,const char* reason){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void* career=career_obj();
+ plat_log("credits add step1 career=%p amount=%d reason=%s\n",career,amount,reason?reason:"");
+ if(!career||IsBadReadPtr(career,0x50)){ plat_log("credits add abort: career null/bad\n"); return -1; }
+ void* obj=*(void**)((char*)career+0x48);
+ plat_log("credits add step2 obj=[career+0x48]=%p field60=%p\n",obj,
+   obj&&!IsBadReadPtr(obj,0x78)?*(void**)((char*)obj+0x60):nullptr);
+ if(!obj||IsBadReadPtr(obj,0x78)||!*(void**)((char*)obj+0x60)){
+   plat_log("credits add abort: credits obj null/bad\n"); return -1; }
+ int before=((int(*)(void*))(base+0x278D090))(career);
+ // Reason struct {int,int,int,int; pad; std::string at +0x18}, ints
+ // -1,-1,-1,0 from call sites; bare string at +0 crashes (4.4.9).
+ char rs[0x38]={0}; *(int*)(rs+0)=-1; *(int*)(rs+4)=-1; *(int*)(rs+8)=-1;
+ const char* r=reason?reason:"FH4ModPlatform"; size_t n=strlen(r); if(n>15)n=15;
+ memcpy(rs+0x18,r,n); *(size_t*)(rs+0x28)=n; *(size_t*)(rs+0x30)=15;
+ plat_log("credits add step3 before=%d target=%d reason=%s\n",before,before+amount,r);
+ ((void(*)(void*,int,void*))(base+0x274A220))(obj,before+amount,rs);
+ int after=((int(*)(void*))(base+0x278D090))(career);
+ plat_log("credits %d -> %d\n",before,after);
+ return after; }
+extern "C" __declspec(dllexport) int FH4PlatformRecordInt(void* record,const char* name){
+ if(!record)return 0; void** vt=*(void***)record;
+ typedef int (*GetIntFn)(void*,const char*);
+ return ((GetIntFn)vt[0xA0/8])(record,name); }
+extern "C" __declspec(dllexport) void FH4PlatformWriteMediapc(const char* rel_path,const void* data,unsigned len){
+ std::wstring rel(rel_path,rel_path+strlen(rel_path));
+ std::wstring path=g_dir+L"\\mediapc\\"+rel;
+ size_t slash=path.find_last_of(L'\\');
+ if(slash!=std::wstring::npos){
+   std::wstring dir=path.substr(0,slash);
+   for(size_t i=3;i<dir.size();i++) if(dir[i]==L'\\') CreateDirectoryW(dir.substr(0,i).c_str(),nullptr);
+   CreateDirectoryW(dir.c_str(),nullptr); }
+ write_if_missing(path,(const unsigned char*)data,len);
+ plat_log("mediapc write %s %u bytes\n",rel_path,len); }
+
+// ---- Mods page service (was modscommand.dll, moved in 5.0.0) ----
+// 4.9.1 EXTRAS UNAVAILABLE regression: command getter hijacks were
+// installed by modscommand at mod-load time (~24s, gated loader), but
+// the pause page caches command objects at creation. If the pause page
+// was created before the hijack, the vanilla Extras command stayed
+// cached and the Mods tile showed EXTRAS UNAVAILABLE; modscommand.log
+// proved the getter was never called. Fix: platform installs the
+// bindings from a DllMain-spawned thread, before pause page creation,
+// and owns the page logic. modscommand.dll is now a thin stub.
+static void mclg(const char* fmt,...){
+ // 5.1.5: same critical-section pattern as plat_log (lock initialized
+ // in DllMain before threads spawn); UI/poll/early-bind threads all
+ // log here and previously interleaved/tore lines.
+ bool locked=g_mclg_lock_ready!=0;
+ if(locked)EnterCriticalSection(&g_mclg_lock);
+ FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"a");
+ if(f){ SYSTEMTIME st; GetLocalTime(&st);
+  fprintf(f,"[%02d:%02d:%02d.%03d] ",st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
+  va_list ap; va_start(ap,fmt); vfprintf(f,fmt,ap); va_end(ap); fflush(f); fclose(f); }
+ if(locked)LeaveCriticalSection(&g_mclg_lock); }
+static const unsigned kRowDesc[]={0x7F0DB70,0x7F0DBF0,0x7F0DC70,0x7F0DCF0,0x7F0DD70,0x7F0DDF0,
+ 0x7F0DE70,0x7F0DEF0,0x7F0DF70,0x7F0DFF0,0x7F0E070,0x7F0E0F0};
+static const int kRowPool=12;
+static const unsigned kVisDesc[]={0x7F0EB70,0x7F0EBF0,0x7F0EC70,0x7F0ECF0,0x7F0ED70,0x7F0EDF0,
+ 0x7F0EF70,0x7F0EFF0,0x7F0E170,0x7F0E1F0,0x7F0E270,0x7F0E2F0,0x7F0E370,0x7F0EA70};
+static const int kVisPool=14;
+struct SvcSetting{std::string section,key,label;int type=0;};
+struct SvcMod{std::string key,display,version; std::vector<SvcSetting> settings;};
+static std::vector<SvcMod> g_svc_mods;
+static void svc_load_manifest(){
+ g_svc_mods.clear();
+ FILE*f=_wfopen((g_mods_dir+L"\\mods-page.txt").c_str(),L"r");
+ if(!f){mclg("mods-page.txt MISSING, no mods on page\n");return;}
+ char line[512];
+ while(fgets(line,sizeof(line),f)){ std::string t=line;
+  while(!t.empty()&&(t.back()=='\n'||t.back()=='\r'))t.pop_back();
+  std::vector<std::string> p; size_t at=0;
+  while(true){size_t e=t.find('|',at);p.push_back(t.substr(at,e==std::string::npos?e:e-at));if(e==std::string::npos)break;at=e+1;}
+  if(p.size()>=4&&p[0]=="mod")g_svc_mods.push_back({p[1],p[2],p[3],{}});
+  else if(p.size()>=4&&p[0]=="setting"){int i=atoi(p[1].c_str());
+   if(i>=0&&i<(int)g_svc_mods.size())g_svc_mods[i].settings.push_back(
+     {p[2],p[3],p.size()>=6?p[5]:"",p.size()>=5?atoi(p[4].c_str()):0});} }
+ fclose(f);
+ mclg("manifest: %d mods\n",(int)g_svc_mods.size());
+ for(size_t i=0;i<g_svc_mods.size();i++)mclg(" mod %d %s %s settings=%d\n",(int)i,g_svc_mods[i].key.c_str(),g_svc_mods[i].version.c_str(),(int)g_svc_mods[i].settings.size());
+}
+static volatile LONG g_view=-1; static volatile LONG g_restart_dirty=0,g_restart_prompted=0; static volatile LONG g_sel=0;
+static volatile LONG g_pending_a=0,g_pending_b=0;
+static void clear_pending(const char* why){
+ long a=InterlockedExchange(&g_pending_a,0), b=InterlockedExchange(&g_pending_b,0);
+ if(a||b)mclg("pending Enter/Esc cleared (%s) a=%ld b=%ld\n",why,a,b); }
+static void* g_ds=nullptr; static void* g_svc_page=nullptr;
+// 5.1.5: capture the DataSource only from known descriptor indices
+// (vis/row getters pass i>=0); an unknown descriptor's obj must not
+// overwrite g_ds. Log when it changes to a different non-null pointer.
+static void capture_ds(void* obj,const char* where){
+ if(!obj)return;
+ if(g_ds&&g_ds!=obj)mclg("g_ds changed %p -> %p (%s)\n",g_ds,obj,where);
+ g_ds=obj; }
+static volatile ULONGLONG g_arm_tick=0;
+// View codes: 0 installed, 1..N per-mod settings, 101 All settings,
+// 102 Updates, 103 About. Vis groups: same for 0..N, then N+1/N+2/N+3.
+static int view_group(long v){ int n=(int)g_svc_mods.size();
+ if(v>=0&&v<=n)return (int)v;
+ if(v==101)return n+1; if(v==102)return n+2; if(v==103)return n+3; return -1; }
+static int all_rows_count(){ int c=0;
+ for(auto&m:g_svc_mods){ c+=1+(int)m.settings.size(); if(c>=12)return 12; } return c; }
+static int view_rows(){ long v=g_view; if(v==0)return (int)g_svc_mods.size();
+ if(v>0&&v<=(long)g_svc_mods.size())return 1+(int)g_svc_mods[v-1].settings.size();
+ if(v==101)return all_rows_count();
+ if(v==102)return 1+(int)std::min<size_t>(g_svc_mods.size(),11);
+ if(v==103)return 4; return 0; }
+static void raise_all(){
+ if(!g_ds){mclg("raise_all: no DataSource captured yet\n");return;}
+ // 5.0.2 audit: ItemsSource="{Binding OnOffOptions}" never evaluated on
+ // the own page (empty On/Off); raise it before vis/row so items load
+ // and SelectedIndex reapplies onto them.
+ mclg("raise_all tid=%lu view=%ld\n",GetCurrentThreadId(),(long)g_view);
+ mclg("raise OnOffOptions\n"); FH4PlatformRaiseProperty(g_ds,0x7F0EAF0);
+ // New group Visible before old group Collapsed: never collapse the
+ // focused row before its replacement exists (focus safety, 5.1.3).
+ int cg=view_group(g_view);
+ if(cg>=0&&cg<kVisPool){mclg("raise vis %d (current first)\n",cg);
+   FH4PlatformRaiseProperty(g_ds,kVisDesc[cg]);}
+ for(int i=0;i<kVisPool;i++){if(i==cg)continue;
+   mclg("raise vis %d\n",i);FH4PlatformRaiseProperty(g_ds,kVisDesc[i]);}
+ for(int i=0;i<kRowPool;i++){mclg("raise row %d\n",i);FH4PlatformRaiseProperty(g_ds,kRowDesc[i]);}
+ mclg("raise_all done view=%ld ds=%p\n",(long)g_view,g_ds); }
+static void set_view(long v,const char* why){
+ clear_pending("set_view");
+ InterlockedExchange(&g_view,v); InterlockedExchange(&g_sel,0);
+ g_arm_tick=GetTickCount64()+600;
+ mclg("view -> %ld (%s) rows=%d\n",v,why,view_rows());
+ set_stage("modscommand","view-switch");
+ if(v>=0)raise_all(); }
+static int row_value(int prop){
+ long v=g_view;
+ if(v==0){ if(prop<(int)g_svc_mods.size())return FH4PlatformIniInt("mods.ini","mods",g_svc_mods[prop].key.c_str(),1); return 1; }
+ if(v>0&&v<=(long)g_svc_mods.size()){ const SvcMod& m=g_svc_mods[v-1];
+  if(prop==0)return FH4PlatformIniInt("mods.ini","mods",m.key.c_str(),1);
+  if(prop-1<(int)m.settings.size())return FH4PlatformIniInt("mods.ini",m.settings[prop-1].section.c_str(),m.settings[prop-1].key.c_str(),1);
+  return 1; }
+ if(v==101){ int c=0;
+  for(auto&m:g_svc_mods){ if(c==prop)return FH4PlatformIniInt("mods.ini","mods",m.key.c_str(),1); c++;
+   for(auto&st:m.settings){ if(c==prop)return FH4PlatformIniInt("mods.ini",st.section.c_str(),st.key.c_str(),1); c++; } }
+  return 1; }
+ return 1; }
+// 5.1.5: one enabled-write path for all three toggle sites
+// (Installed / per-mod Enabled / All settings). Syncs [<mod>] Enabled
+// when that key exists (sellcar), marks restart-dirty.
+static void write_enabled(const std::string& mod,int val){
+ FH4PlatformIniSetInt("mods.ini","mods",mod.c_str(),val);
+ wchar_t buf[64];
+ std::wstring ini=g_mods_dir+L"\\mods.ini";
+ std::wstring sec(mod.begin(),mod.end());
+ if(GetPrivateProfileStringW(sec.c_str(),L"Enabled",L"\x01absent",buf,64,ini.c_str())>0
+    && wcscmp(buf,L"\x01absent")!=0){
+   FH4PlatformIniSetInt("mods.ini",mod.c_str(),"Enabled",val);
+   mclg("enabled sync [%s] Enabled=%d\n",mod.c_str(),val); }
+ InterlockedExchange(&g_restart_dirty,1); }
+// 5.1.5: current ini value if the key exists (sentinel distinguishes
+// absent from present); absent keys are still materialized on write.
+static bool ini_current_int(const std::string& section,const std::string& key,int* cur){
+ wchar_t buf[64];
+ std::wstring ini=g_mods_dir+L"\\mods.ini";
+ std::wstring sec(section.begin(),section.end()), k(key.begin(),key.end());
+ if(GetPrivateProfileStringW(sec.c_str(),k.c_str(),L"\x01absent",buf,64,ini.c_str())==0
+    || wcscmp(buf,L"\x01absent")==0) return false;
+ *cur=_wtoi(buf); return true; }
+static void row_write(int prop,int val){
+ long v=g_view;
+ // Resolve the row to (section,key) first so clamp + unchanged-skip
+ // apply uniformly. Bool rows (mod Enabled, type-0 settings) clamp
+ // to 0/1; an unchanged value writes nothing, sets no dirty flag,
+ // and fires no notify (5.1.5).
+ std::string section,key,mod_key; bool is_enabled=false,is_bool=true,found=false;
+ const SvcSetting* setting=nullptr; const char* what="";
+ if(v==0){ if(prop<(int)g_svc_mods.size()){ section="mods";
+   key=mod_key=g_svc_mods[prop].key; is_enabled=found=true; what="toggle mod"; } }
+ else if(v>0&&v<=(long)g_svc_mods.size()){ const SvcMod& m=g_svc_mods[v-1];
+  if(prop==0){ section="mods"; key=mod_key=m.key;
+    is_enabled=found=true; what="enabled"; }
+  else if(prop-1<(int)m.settings.size()){ setting=&m.settings[prop-1];
+    section=setting->section; key=setting->key;
+    is_bool=(setting->type==0); found=true; what="setting"; } }
+ else if(v==101){ int c=0;
+  for(auto&m:g_svc_mods){ if(c==prop){ section="mods";
+      key=mod_key=m.key; is_enabled=found=true;
+      what="all-settings toggle"; break; } c++;
+   bool hit=false;
+   for(auto&st:m.settings){ if(c==prop){ setting=&st;
+       section=st.section; key=st.key; is_bool=(st.type==0);
+       found=true; what="all-settings setting"; hit=true; break; } c++; }
+   if(hit)break; } }
+ if(!found){
+  if(v==102||v==103)mclg("row write ignored in view %ld prop=%d val=%d (info rows)\n",v,prop,val);
+  return; }
+ if(is_bool&&(val<0||val>1)){ mclg("row write clamp %s/%s %d -> %d (bool row)\n",
+   section.c_str(),key.c_str(),val,val?1:0); val=val?1:0; }
+ int cur=0;
+ if(ini_current_int(section,key,&cur)&&cur==val){
+   mclg("row write unchanged %s/%s=%d, skipped (no ini write/dirty/notify)\n",
+     section.c_str(),key.c_str(),val); return; }
+ if(is_enabled){ write_enabled(mod_key,val);
+   mclg("%s %s=%d (next start)\n",what,mod_key.c_str(),val); return; }
+ FH4PlatformIniSetInt("mods.ini",section.c_str(),key.c_str(),val);
+ mclg("%s %s/%s=%d\n",what,section.c_str(),key.c_str(),val);
+ notify_row_write(section,key,val); }
+static int desc_index(const unsigned* pool,int n,void* desc){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ // 5.0.3: binding engine passes descriptor+0x20 subobject (same as
+ // raise), not the base. 5.0.2 log proof: g_ds was captured (getter
+ // ran) yet no first-call log and vis always returned 0, so every
+ // row stayed Collapsed. Accept base and +0x20.
+ for(int i=0;i<n;i++)if((unsigned char*)desc==base+pool[i]||
+   (unsigned char*)desc==base+pool[i]+0x20)return i; return -1; }
+static volatile LONG g_vis_logged[14]={};
+static void* vis_getter(void* out,void* desc,void* obj){
+ int i=desc_index(kVisDesc,kVisPool,desc); if(i>=0)capture_ds(obj,"vis getter");
+ if(i<0){ static volatile LONG unk=0; if(InterlockedExchange(&unk,1)==0)
+   mclg("vis getter UNKNOWN desc=%p base_rva=0x%llX obj=%p\n",desc,
+     (unsigned long long)((unsigned char*)desc-(unsigned char*)GetModuleHandleW(nullptr)),obj); }
+ int v=(i>=0&&view_group(g_view)==i)?1:0;
+ if(i>=0&&InterlockedExchange(&g_vis_logged[i],1)==0)
+   mclg("vis getter group %d first call view=%ld -> %d\n",i,(long)g_view,v);
+ return FH4PlatformBoxInt(out,v); }
+static void restore_rows();
+static void exit_own_page(void* page,const char* why);
+typedef void (*Slot182Fn)(void*,unsigned,int); static Slot182Fn g_orig182=nullptr;
+typedef void (*InvokeFn)(void*); static InvokeFn g_orig_invoke=nullptr;
+static void platform_invoke_hook(void* closure){
+ void* popup=closure?*(void**)((char*)closure+0x10):nullptr;
+ void* item=popup?*(void**)((char*)popup+0x2C8):nullptr;
+ int id=item&&!IsBadReadPtr(item,0x50)?*(int*)((char*)item+0x48):-1;
+ if(id==9101){ mclg("restart prompt YES: relaunching game\n");
+   wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr,exe,MAX_PATH);
+   // 5.1.5: clear the Fitment+ once-per-process env marker before
+   // relaunch, or the new process inherits it and skips the spacer /
+   // ride-height SQL (fresh DB, no spacers). Pass the original
+   // command line through instead of nullptr. Restored on failure
+   // below so this still-running process keeps its F9 guard.
+   SetEnvironmentVariableA("FH4_FITMENTPLUS_SQL_QUEUED",nullptr);
+   mclg("restart: cleared FH4_FITMENTPLUS_SQL_QUEUED so relaunched game queues Fitment+ SQL\n");
+   std::wstring cmdline=GetCommandLineW();
+   mclg("restart: relaunching with original command line: %ls\n",cmdline.c_str());
+   STARTUPINFOW si={sizeof(si)}; PROCESS_INFORMATION pi={};
+   if(CreateProcessW(exe,cmdline.empty()?nullptr:&cmdline[0],nullptr,nullptr,FALSE,0,nullptr,g_dir.c_str(),&si,&pi)){
+     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+     mclg("restart: new process started, exiting current\n"); ExitProcess(0); }
+   mclg("restart: CreateProcess FAILED err=%lu, staying; prompt cleared so B can retry\n",GetLastError());
+   SetEnvironmentVariableA("FH4_FITMENTPLUS_SQL_QUEUED","1");
+   mclg("restart: restored FH4_FITMENTPLUS_SQL_QUEUED=1 in current process (F9 guard intact)\n");
+   InterlockedExchange(&g_restart_prompted,0);
+   return; }
+ if(id==9102){ mclg("restart prompt NO: restart later, exiting page\n");
+   InterlockedExchange(&g_restart_dirty,0); InterlockedExchange(&g_restart_prompted,0);
+   void* page=closure?*(void**)((char*)closure+0x08):nullptr;
+   if(page)exit_own_page(page,"restart prompt NO");
+   else mclg("restart prompt NO: closure page null, B exits normally\n");
+   return; }
+ // 5.1.5: any other invoke while the restart prompt is up is a
+ // dismissal we do not own (B-out, other popup): clear prompted so
+ // the page is not wedged forever, keep dirty so the next B
+ // re-prompts. Vanilla invoke still runs below.
+ if(g_restart_prompted){
+   InterlockedExchange(&g_restart_prompted,0);
+   mclg("restart prompt dismissed by invoke id=%d (not Yes/No): prompted cleared, dirty kept, next B re-prompts\n",id); }
+ if(g_orig_invoke)g_orig_invoke(closure); }
+static void exit_own_page(void* page,const char* why){
+ // Vanilla B: slot182 0x1C5F810 -> slot164 0x1C5D820 directly.
+ // No vt194/vt195 dirty gate in the B path (5.0.2 comment was wrong).
+ // FH4PlatformFireTransition is PauseMenuTiled-only.
+ if(!page||*(int*)((char*)page+0x198)!=1000){
+   mclg("exit_own_page %s: page=%p scene=%d not own page, skipped\n",why,page,
+     page?*(int*)((char*)page+0x198):-1); return; }
+ if(g_view<0){ mclg("exit_own_page %s: already exiting, skipped\n",why); return; }
+ clear_pending("exit_own_page");
+ if(g_restart_dirty&&!g_restart_prompted){
+   InterlockedExchange(&g_restart_prompted,1);
+   mclg("exit with restart-needed changes: showing Restart now/later prompt (%s)\n",why);
+   void* popup=FH4PlatformShowConfirmPopup(page,L"RESTART REQUIRED",
+     L"Some changes apply on next start. Restart now?",9101,9102,nullptr);
+   if(popup)return;
+   InterlockedExchange(&g_restart_prompted,0);
+   mclg("restart prompt FAILED to show (null), exiting page anyway (%s)\n",why); }
+ InterlockedExchange(&g_view,-1);
+ g_ds=nullptr; // 5.1.4: no stale DataSource across page sessions
+ mclg("view -> -1 (B from installed, firing back, %s)\n",why); restore_rows();
+ // 5.0.3: do NOT FireTransition the back struct. Transition-command
+ // handler 0x1F7D170 reads page+0x498/+0x420 (beyond the 0x400 own
+ // page alloc; [page+0x420]=0 -> crash 0x3AD06D0, 5.0.2 log).
+ // Vanilla slot164 0x1C5D820 is the back path: ctx=page+0x280 ->
+ // 0x3AD9570(page,&"back" at 0x7F0AFA8), else struct vt[2].
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void* ctx=*(void**)((char*)page+0x280);
+ auto qlen=[&](){ return ctx? (long long)(((char*)*(void**)((char*)ctx+0xC8)-
+   (char*)*(void**)((char*)ctx+0xC0))/0x20) : -1; };
+ mclg("firing back via vanilla slot164 page=%p ctx=%p ctx_e8=%u queue=%lld flag334=%u (%s)\n",page,
+   ctx,ctx?*(unsigned char*)((char*)ctx+0xE8):0,qlen(),
+   *(unsigned*)((char*)page+0x334),why);
+ typedef int (*BackFn)(void*); int ok=((BackFn)(base+0x1C5D820))(page);
+ mclg("back slot164 returned %d queue_after=%lld (%s)\n",ok,qlen(),why); }
+static void slot182(void* page,unsigned action,int pressed){
+ if(pressed==1) mclg("slot182 action=0x%X pressed=%d view=%ld sel=%ld tid=%lu page=%p scene=%d ctx=%p flag334=%u\n",
+   action,pressed,(long)g_view,(long)g_sel,GetCurrentThreadId(),page,
+   page?*(int*)((char*)page+0x198):-1,
+   page?*(void**)((char*)page+0x280):nullptr,
+   page?*(unsigned*)((char*)page+0x334):0);
+ bool own=page&&*(int*)((char*)page+0x198)==1000;
+ // 5.1.4: restart prompt open: our A/B handling must not run behind
+ // it. Vanilla orig still gets the action (modal popup input is the
+ // game's), pending keyboard requests are dropped.
+ if(own&&pressed&&g_restart_prompted&&g_restart_dirty&&
+    (action==0xF4240||action==0xF423F)){
+   clear_pending("restart prompt open");
+   mclg("slot182 action=0x%X ignored behind restart prompt (vanilla only)\n",action);
+   if(g_orig182)g_orig182(page,action,pressed); return; }
+ // 5.1.3 A-crash fix: Accept (0xF4240, log-proven) handled HERE on the
+ // UI thread. Poll-thread raise_all crashed at 0x3CF2B66: AVUI
+ // Visibility setter needs TLS UI context, null on the poll thread.
+ if(action==0xF4240&&pressed&&own&&g_view==0&&
+    GetTickCount64()>=g_arm_tick&&g_sel>=0&&g_sel<(long)g_svc_mods.size()){
+   mclg("A slot182 open settings mod %ld %s\n",(long)g_sel,g_svc_mods[g_sel].key.c_str());
+   set_view(g_sel+1,"A slot182"); return; }
+ // 5.1.4: pending Enter consumed ONLY by Accept (0xF4240), pending
+ // Esc ONLY by back (0xF423F, B below); any other action (dpad
+ // toggle etc.) must not consume them.
+ if(action==0xF4240&&pressed&&own&&InterlockedExchange(&g_pending_a,0)&&g_view==0&&
+    GetTickCount64()>=g_arm_tick&&g_sel>=0&&g_sel<(long)g_svc_mods.size()){
+   mclg("pending Enter consumed in slot182, open settings mod %ld\n",(long)g_sel);
+   set_view(g_sel+1,"Enter queued"); return; }
+ if(action==0xF423F&&pressed&&own&&InterlockedExchange(&g_pending_b,0)){
+   if(g_view>0&&g_view<=(long)g_svc_mods.size()){ set_view(0,"Esc queued"); return; }
+   exit_own_page(page,"Esc queued"); return; }
+ if(action==0xF4240&&pressed&&own&&g_view>0&&g_view<=(long)g_svc_mods.size()&&
+    GetTickCount64()>=g_arm_tick&&g_sel>0){
+   const SvcMod& m=g_svc_mods[g_view-1];
+   if(g_sel-1<(long)m.settings.size()&&m.settings[g_sel-1].type==3){
+     mclg("A slot182 link row %s/%s\n",m.key.c_str(),m.settings[g_sel-1].key.c_str());
+     notify_row_write(m.settings[g_sel-1].section,m.settings[g_sel-1].key,1);
+     return; } }
+ if(action==0xF4240&&pressed&&own&&g_view==102&&g_sel==0&&
+    GetTickCount64()>=g_arm_tick){
+   mclg("A slot182 check for updates\n"); FH4PlatformCheckUpdates(); return; }
+ if(action==0xF423F&&pressed&&g_view>0&&g_view<=(long)g_svc_mods.size()&&own){
+   set_view(0,"B from settings"); return; }
+ if(action==0xF423F&&pressed&&own){
+   exit_own_page(page,"slot182 B"); return; }
+ // 5.1.5: unhandled Accept on our own page is consumed here, never
+ // falls through to vanilla orig182 behind our rows.
+ if(own&&pressed&&action==0xF4240){
+   mclg("A ignored in view %ld (consumed, no vanilla fallthrough)\n",(long)g_view);
+   return; }
+ if(g_orig182)g_orig182(page,action,pressed); }
+typedef void (*Slot176Fn)(void*); static Slot176Fn g_orig176=nullptr;
+static void slot176(void* page){
+ g_svc_page=page;
+ mclg("mods/hud page created page=%p view=%ld (view>=0 means OWN Mods page)\n",page,(long)g_view);
+ if(g_orig176)g_orig176(page);
+ mclg("page orig176 done ds=%p view=%ld\n",g_ds,(long)g_view);
+ // 5.1.4: raise only when the created page IS the own Mods page
+ // (scene 1000); a vanilla HUD page must not get our raises.
+ if(g_view>=0&&page&&*(int*)((char*)page+0x198)==1000)raise_all();
+ else if(g_view>=0)mclg("slot176 raise skipped: scene=%d not own page\n",
+   page?*(int*)((char*)page+0x198):-1); }
+static volatile LONG g_row_logged[12]={};
+static void* row_getter(void* out,void* desc,void* obj){
+ int i=desc_index(kRowDesc,kRowPool,desc); if(i>=0)capture_ds(obj,"row getter");
+ if(i<0){ static volatile LONG unk=0; if(InterlockedExchange(&unk,1)==0)
+   mclg("row getter UNKNOWN desc=%p base_rva=0x%llX obj=%p\n",desc,
+     (unsigned long long)((unsigned char*)desc-(unsigned char*)GetModuleHandleW(nullptr)),obj); }
+ int v=i>=0?row_value(i):1;
+ if(i>=0&&InterlockedExchange(&g_row_logged[i],1)==0)
+   mclg("row getter prop %d first call view=%ld -> %d ds=%p\n",i,(long)g_view,v,obj);
+ return FH4PlatformBoxInt(out,v); }
+static void row_setter(void* desc,void* obj,void* boxed){
+ int i=desc_index(kRowDesc,kRowPool,desc);
+ int v=boxed?*(int*)((char*)boxed+0x20):0;
+ mclg("row setter prop=%d val=%d view=%ld\n",i,v,(long)g_view);
+ if(i>=0&&g_view>=0)row_write(i,v); }
+static volatile LONG g_rows_installed=0;
+static void* g_orig_row_get[kRowPool]; static void* g_orig_row_set[kRowPool];
+static void* g_orig_vis_get[kVisPool];
+static void install_rows(){
+ if(InterlockedCompareExchange(&g_rows_installed,1,0)!=0)return;
+ set_stage("modscommand","install-rows-start");
+ for(int i=0;i<kRowPool;i++)
+   FH4PlatformSwapDescriptor(kRowDesc[i],(void*)row_getter,(void*)row_setter,
+     &g_orig_row_get[i],&g_orig_row_set[i]);
+ for(int i=0;i<kVisPool;i++)
+   FH4PlatformSwapDescriptor(kVisDesc[i],(void*)vis_getter,nullptr,&g_orig_vis_get[i],nullptr);
+ mclg("rows installed: %d row + %d vis descriptors (restored on close)\n",kRowPool,kVisPool); }
+static void restore_rows(){
+ if(InterlockedCompareExchange(&g_rows_installed,0,1)!=1)return;
+ for(int i=0;i<kRowPool;i++)
+   FH4PlatformRestoreDescriptor(kRowDesc[i],g_orig_row_get[i],g_orig_row_set[i]);
+ for(int i=0;i<kVisPool;i++)
+   FH4PlatformRestoreDescriptor(kVisDesc[i],g_orig_vis_get[i],nullptr);
+ mclg("rows restored: HUD descriptors vanilla again\n"); }
+static volatile LONG g_poll_started=0;
+static DWORD WINAPI poll_thread(LPVOID){
+ bool pa=true,pb=true,pu=false,pd=false,pe=true,ps=true;
+ ULONGLONG stick_next=0;
+ for(;;){
+   Sleep(30);
+   if(g_view<0){pa=pb=pu=pd=pe=ps=true;stick_next=0;continue;}
+   // 5.1.5: foreground-pid gate like hotkey_thread. Alt-tabbed
+   // Enter/Esc/arrows must not queue or move selection behind
+   // another window; pending requests clear on focus loss and edge
+   // states reset so a held key does not fire on refocus.
+   { HWND fg=GetForegroundWindow(); DWORD pid=0;
+     if(fg)GetWindowThreadProcessId(fg,&pid);
+     if(pid!=GetCurrentProcessId()){
+       clear_pending("poll focus lost");
+       pa=pb=pu=pd=pe=ps=true; stick_next=0; continue; } }
+   if(g_restart_prompted&&g_restart_dirty){ // prompt open: no queue/sel
+     clear_pending("poll behind restart prompt");
+     pa=pb=pu=pd=pe=ps=true; stick_next=0; continue; }
+   // 5.1.5: poll all XInput slots 0-3, not just slot 0 (pad may
+   // enumerate on any slot); buttons/stick OR across slots.
+   WORD buttons=0; bool stick_up=false,stick_dn=false;
+   for(DWORD slot=0;slot<4;slot++){ XINPUT_STATE st{};
+     if(XInputGetState(slot,&st)!=ERROR_SUCCESS)continue;
+     buttons|=st.Gamepad.wButtons;
+     if(st.Gamepad.sThumbLY>16000)stick_up=true;
+     else if(st.Gamepad.sThumbLY<-16000)stick_dn=true; }
+   bool a=(buttons&XINPUT_GAMEPAD_A)!=0||(GetAsyncKeyState(VK_RETURN)&0x8000);
+   bool b=(buttons&XINPUT_GAMEPAD_B)!=0||(GetAsyncKeyState(VK_ESCAPE)&0x8000);
+   bool up=(buttons&XINPUT_GAMEPAD_DPAD_UP)!=0||(GetAsyncKeyState(VK_UP)&0x8000);
+   bool dn=(buttons&XINPUT_GAMEPAD_DPAD_DOWN)!=0||(GetAsyncKeyState(VK_DOWN)&0x8000);
+   // Analog stick selection sync (5.1.3): edge + 280ms repeat, ints only.
+   if(GetTickCount64()>=stick_next){
+     if(stick_up){up=true;stick_next=GetTickCount64()+280;}
+     else if(stick_dn){dn=true;stick_next=GetTickCount64()+280;}
+     else stick_next=0; }
+   // 5.1.5: selection step guarded against a concurrent view change
+   // (UI thread set_view resets sel=0): sample view before/after,
+   // clamp sel into [0,rows-1], discard the step if view changed.
+   { long v0=g_view; int rows=view_rows();
+     if(g_view==v0&&rows>0){
+       long sel=g_sel;
+       if(sel<0||sel>rows-1){ sel=sel<0?0:rows-1;
+         InterlockedExchange(&g_sel,sel);
+         mclg("sel clamped to %ld (rows=%d view=%ld)\n",sel,rows,v0); }
+       int delta=(dn&&!pd)?1:(up&&!pu)?-1:0;
+       if(delta){ long ns=sel+delta;
+         if(ns<0)ns=0; if(ns>rows-1)ns=rows-1;
+         if(ns!=sel&&g_view==v0){ InterlockedExchange(&g_sel,ns);
+           if(g_view!=v0){ InterlockedExchange(&g_sel,0);
+             mclg("sel step discarded: view changed %ld -> %ld during step\n",
+                  v0,(long)g_view); }
+           else mclg("sel %ld view=%ld\n",ns,v0); } }
+     } else if(g_view!=v0)
+       mclg("sel step discarded: view changed %ld -> %ld\n",v0,(long)g_view); }
+   // 5.1.3: poll NEVER switches views / raises / exits (TLS crash
+   // 0x3CF2B66). Pad A/B arrive as slot182 actions 0xF4240/0xF423F on
+   // the UI thread. Keyboard Enter/Esc only queue a request that
+   // slot182 consumes on the UI thread; if the game maps them to the
+   // same actions, the queue is ignored by the view checks there.
+   bool enter=(GetAsyncKeyState(VK_RETURN)&0x8000)!=0;
+   bool esc=(GetAsyncKeyState(VK_ESCAPE)&0x8000)!=0;
+   if(enter&&!pe){InterlockedExchange(&g_pending_a,1);mclg("Enter queued (consumed in slot182)\n");}
+   if(esc&&!ps){InterlockedExchange(&g_pending_b,1);mclg("Esc queued (consumed in slot182)\n");}
+   pe=enter;ps=esc; (void)a;(void)b;
+   pa=a;pb=b;pu=up;pd=dn; } }
+static void handler_common(void* page,int which){
+ set_stage("modscommand","handler-open");
+ mclg("handler which=%d page=%p\n",which,page);
+ // 5.1.5: gate on the startup-captured value, not the live ini:
+ // toggling modscommand off on the page applies on next start and
+ // must not lock the page out for the rest of this session.
+ if(g_modscommand_enabled==0){
+   mclg("modscommand disabled at startup capture, Mods page not opening\n"); return; }
+ // 5.1.5: a previous page session that never exited cleanly must not
+ // wedge this open. Reset prompted (dirty kept: next B re-prompts),
+ // drop a stale DataSource, and let set_view below overwrite a stale
+ // view. Normal open (view=-1, ds=nullptr, prompted=0) is untouched.
+ if(g_restart_prompted){ InterlockedExchange(&g_restart_prompted,0);
+   mclg("handler: stale restart-prompted flag reset (dirty kept)\n"); }
+ if(g_view>=0){ mclg("handler: previous session never exited (stale view=%ld ds=%p), resetting ds; set_view overwrites view\n",
+     (long)g_view,g_ds); g_ds=nullptr; }
+ else if(g_ds){ mclg("handler: stale ds=%p with no active view, cleared\n",g_ds);
+   g_ds=nullptr; }
+ // 5.1.5: first-call getter logs are per page session, not per process.
+ for(int i=0;i<kVisPool;i++)InterlockedExchange(&g_vis_logged[i],0);
+ for(int i=0;i<kRowPool;i++)InterlockedExchange(&g_row_logged[i],0);
+ svc_load_manifest(); install_rows();
+ if(InterlockedCompareExchange(&g_poll_started,1,0)==0){
+   HANDLE t=CreateThread(nullptr,0,poll_thread,nullptr,0,nullptr); if(t)CloseHandle(t);
+   mclg("xinput poll started\n"); }
+ long want=which==1?102:which==2?103:which==3?101:0;
+ if(want>0&&view_group(want)>=kVisPool){
+   mclg("handler view %ld over vis pool (%d mods), falling back to installed\n",want,(int)g_svc_mods.size());
+   want=0; }
+ set_view(want,"Mods tile/tab opened");
+ mclg("handler: finding mods_page transition\n");
+ void* trans=FH4PlatformFindTransition(0x7F1C2E0,"mods_page");
+ mclg("handler page+0x280=%p trans=%p trans_id=%u\n",*(void**)((char*)page+0x280),trans,trans?*(unsigned*)((char*)trans+8):0);
+ if(!trans){ mclg("mods_page transition missing, not firing\n"); return; }
+ FH4PlatformFireTransition(page,trans); }
+static void h_installed(void* p,void*){handler_common(p,0);}
+static void h_updates(void* p,void*){handler_common(p,1);}
+static void h_about(void* p,void*){handler_common(p,2);}
+static void h_all(void* p,void*){handler_common(p,3);}
+// Early binding thread: command descriptors + HUD page hooks installed
+// immediately, before the pause page can cache vanilla commands.
+static DWORD WINAPI early_bind_thread(LPVOID){
+ set_stage("platform","early-bind-start");
+ { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
+   if(f){fprintf(f,"modscommand service 5.1.5 (platform-owned, early binding)\n");fclose(f);} }
+ FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
+ FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
+ FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
+ FH4PlatformBindCommand(0x7F206F0,h_all);       // PhotoMode
+ g_orig176=(Slot176Fn)FH4PlatformHookVtableSlot(0x508C950,176,(void*)slot176);
+ g_orig182=(Slot182Fn)FH4PlatformHookVtableSlot(0x508C950,182,(void*)slot182);
+ g_orig_invoke=(InvokeFn)FH4PlatformHookVtableSlot(0x5045C00,2,(void*)platform_invoke_hook);
+ mclg("early binding installed: 4 command descriptors + HUD page slots 176/182 orig176=%p orig182=%p\n",
+   (void*)g_orig176,(void*)g_orig182);
+ set_stage("platform","early-bind-done idle");
+ return 0; }

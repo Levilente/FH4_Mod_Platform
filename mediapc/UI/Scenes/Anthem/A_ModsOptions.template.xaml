@@ -1,0 +1,261 @@
+<Page xmlns:local="clr-namespace:ForzaUI"
+      xmlns:System="clr-namespace:System;assembly=mscorlib"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
+      xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+      x:Class="ForzaUI.A_ModsOptions"
+      mc:Ignorable="d"
+      Style="{StaticResource A_Style_Page_Generic}"
+      DataContext="{Binding DataSource, RelativeSource={RelativeSource Self}}"
+      FocusManager.FocusedElement="{Binding ElementName=OptionsList}">
+
+    <local:UIPageTransitionManager.TransitionManager>
+        <local:UIPageTransitionManager Preset="{StaticResource A_UIPageTransitionManagerPreset_Menu}"/>
+    </local:UIPageTransitionManager.TransitionManager>
+
+    <Page.Resources>
+        <ResourceDictionary>
+            <!--MODS_DATAITEMS-->
+            <local:TileMenuDataItem x:Key="A_DataItem_HorizonPromoCarLabel" Heading="{local:Loc InGame.IDS_HudOption_HorizonPromoCarLabel}" Description="{local:Loc InGame.IDS_HudOption_HorizonPromoCarLabel_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_HideInactiveMouseOnHUD" Heading="{local:Loc InGame.IDS_HudOption_HideInactiveMouseOnHUD}" Description="{local:Loc InGame.IDS_HudOption_HideInactiveMouseOnHUD_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_HUDSafeFrameHorizontal" Heading="{local:Loc InGame.IDS_HUDSafeFrameHorizontal}" Description="{local:Loc InGame.IDS_HUDSafeFrameHorizontalDescription}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_HUDSafeFrameVertical" Heading="{local:Loc InGame.IDS_HUDSafeFrameVertical}" Description="{local:Loc InGame.IDS_HUDSafeFrameVerticalDescription}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_OnlineFreeroamRewindMode" Heading="{local:Loc InGame.IDS_HudOption_OnlineFreeroamRewindMode}" Description="{local:Loc InGame.IDS_HudOption_OnlineFreeroamRewindMode_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_LensEffects" Heading="{local:Loc InGame.IDS_HudOption_LensEffects}" Description="{local:Loc InGame.IDS_HudOption_LensEffects_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_TelemetryDataOut" Heading="{local:Loc InGame.IDS_HudOption_TelemetryDataOut}" Description="{local:Loc InGame.IDS_HudOption_TelemetryDataOut_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_TelemetryDataOutAddress" Heading="{local:Loc InGame.IDS_HudOption_TelemetryDataOutAddress}" Description="{local:Loc InGame.IDS_HudOption_TelemetryDataOutAddress_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_TelemetryDataOutPort" Heading="{local:Loc InGame.IDS_HudOption_TelemetryDataOutPort}" Description="{local:Loc InGame.IDS_HudOption_TelemetryDataOutPort_Desc}" />
+
+            <local:TileMenuDataItem x:Key="A_DataItem_DriftHeadEnabled"
+                                    Heading="{local:Loc InGame.IDS_HudOption_DriftHeadMotion}"
+                                    Description="{local:Loc InGame.IDS_HudOption_DriftHeadMotion_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_DriftHeadMotionStrength"
+                                    Heading="{local:Loc InGame.IDS_HudOption_DriftHeadMotionStrength}"
+                                    Description="{local:Loc InGame.IDS_HudOption_DriftHeadMotionStrength_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_DriftHeadMotionLookSpeed"
+                                    Heading="{local:Loc InGame.IDS_HudOption_DriftHeadMotionLookSpeed}"
+                                    Description="{local:Loc InGame.IDS_HudOption_DriftHeadMotionLookSpeed_Desc}" />
+            <local:TileMenuDataItem x:Key="A_DataItem_DriftHeadMotionRange"
+                                    Heading="{local:Loc InGame.IDS_HudOption_DriftHeadMotionRange}"
+                                    Description="{local:Loc InGame.IDS_HudOption_DriftHeadMotionRange_Desc}" />
+
+            <System:Double x:Key="A_Double_HUDSafeFrameHorizontalMax">0.69</System:Double>
+            <System:Double x:Key="A_Double_HUDSafeFrameVerticalMax">0.25</System:Double>
+
+            <Style x:Key="A_Style_Grid_HUDSafeFrameIndicators"
+                   TargetType="Grid"
+                   BasedOn="{StaticResource A_Style_FrameworkElement_LayoutRoot}">
+                <Setter Property="Width"
+                        Value="Auto" />
+                <Setter Property="Height"
+                        Value="Auto" />
+                <Setter Property="HorizontalAlignment"
+                        Value="Stretch" />
+                <Setter Property="VerticalAlignment"
+                        Value="Stretch" />
+                <Setter Property="Visibility"
+                        Value="Hidden" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=HUDSafeFrameHorizontalSpinner}"
+                                 Value="True">
+                        <Setter Property="Visibility"
+                                Value="Visible" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding IsKeyboardFocusWithin, ElementName=HUDSafeFrameVerticalSpinner}"
+                                 Value="True">
+                        <Setter Property="Visibility"
+                                Value="Visible" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <Style x:Key="A_Style_FZMaterial_HUDSafeFrameIndicator"
+                   TargetType="local:FZMaterial">
+                <Setter Property="ImageSource"
+                        Value="/ForzaUI;component/Textures/Anthem/Icons/Corner.png" />
+                <Setter Property="Width"
+                        Value="64" />
+                <Setter Property="Height"
+                        Value="64" />
+                <Setter Property="RenderTransformOrigin"
+                        Value="0.5,0.5" />
+            </Style>
+
+            <local:LinearTransformConverter x:Key="A_Converter_Identity" />
+
+            <Style x:Key="A_Style_Slider_Options_DriftHead"
+                   BasedOn="{StaticResource A_Style_Slider_Options_InItemsList}"
+                   TargetType="Slider">
+                <Setter Property="Maximum"
+                        Value="100" />
+                <Setter Property="Minimum"
+                        Value="0" />
+                <Setter Property="SmallChange"
+                        Value="1" />
+                <Setter Property="LargeChange"
+                        Value="0" />
+                <Setter Property="local:BindingProxy.B"
+                        Value="{Binding Value, RelativeSource={RelativeSource Self}, Converter={StaticResource A_NumUnitConverter_Percent}}" />
+            </Style>
+
+            <Style x:Key="A_Style_Slider_Options_HUD_SafeFrameHorizontal"
+                   BasedOn="{StaticResource A_Style_Slider_Options_InItemsList}"
+                   TargetType="Slider">
+                <Setter Property="SmallChange"
+                        Value="0.015" />
+                <Setter Property="LargeChange"
+                        Value="0" />
+                <Setter Property="Minimum"
+                        Value="0" />
+                <Setter Property="Maximum"
+                        Value="{StaticResource A_Double_HUDSafeFrameHorizontalMax}" />
+                <Setter Property="TickFrequency"
+                        Value="0.025" />
+                <Setter Property="IsSnapToTickEnabled"
+                        Value="True" />
+                <Setter Property="local:BindingProxy.B"
+                        Value="{Binding NormalizedHUDSafeFrameHorizontal, ConverterParameter=fracpercentage, Converter={StaticResource A_NumUnitConverter_Percent}}" />
+            </Style>
+
+            <Style x:Key="A_Style_Slider_Options_HUD_SafeFrameVertical"
+                   BasedOn="{StaticResource A_Style_Slider_Options_HUD_SafeFrameHorizontal}"
+                   TargetType="Slider">
+                <Setter Property="Maximum"
+                        Value="{StaticResource A_Double_HUDSafeFrameVerticalMax}" />
+                <Setter Property="local:BindingProxy.B"
+                        Value="{Binding NormalizedHUDSafeFrameVertical, ConverterParameter=fracpercentage, Converter={StaticResource A_NumUnitConverter_Percent}}" />
+            </Style>
+        </ResourceDictionary>
+    </Page.Resources>
+
+    <Grid>
+        <!-- Background Blur -->
+       <Control Style="{StaticResource A_Style_Control_ScreenBackground}" />
+
+        <local:PlayerBarControl x:Name="TopBar" Style="{StaticResource A_Style_PlayerBarControl}" />
+        <ContentControl x:Name="BottomBar" Style="{StaticResource A_Style_ButtonBar}">
+            <ContentControl x:Name="DefaultHelpPanel"
+                    local:ControllerButtonPanel.ADescription="{local:Loc HelpButtons.IDS_Accept}"
+                    local:ControllerButtonPanel.BDescription="{local:Loc HelpButtons.IDS_Cancel}"
+                    local:ControllerButtonPanel.YDescription="{local:Loc HelpButtons.IDS_ResetDefault}"
+                    Style="{StaticResource A_Style_ContentControl_DefaultButtonBar}" />
+        </ContentControl>
+
+        <Grid>
+            <Border Style="{StaticResource A_Style_Border_ScenePadding}" SnapsToDevicePixels="True" UseLayoutRounding="True" >
+                <Grid x:Name="LayoutRoot">
+                    <Grid Style="{StaticResource A_Style_FrameworkElement_ScreenTilt}" Focusable="False" >
+                        <StackPanel Orientation="Vertical"
+                                    VerticalAlignment="Center"
+                                    HorizontalAlignment="Center" >
+                            <StackPanel Orientation="Horizontal" Style="{StaticResource A_Style_FrameworkElement_DefaultTransition_0}">
+                                <!--MODS_TITLES-->
+                            </StackPanel>
+
+
+                            <DockPanel Style="{StaticResource A_Style_FrameworkElement_DefaultTransition_0}" VerticalAlignment="Top" >
+
+                                <ContentControl Content="{Binding Tag.Description}" DataContext="{Binding SelectedItem, ElementName=OptionsList}" Style="{StaticResource A_Style_DescriptionPanel_Options}" local:UIPageTransitionManager.TransitionIndex="1" DockPanel.Dock="Right" VerticalAlignment="Top" />
+
+                                <Grid local:UIPageTransitionManager.TransitionIndex="0" DockPanel.Dock="Left">
+                                    <local:CommonListBox x:Name="OptionsList"
+                                                         KeyboardNavigation.DirectionalNavigation="Contained" 
+                                                         Style="{StaticResource A_Style_ListBox_List_Default_ScrollBar}" 
+                                                         ItemContainerStyle="{StaticResource A_Style_ListBoxItem_TextMenu_NotFocusable}"
+                                                         Width="824"
+                                                         HorizontalAlignment="Stretch"
+                                                         VerticalAlignment="Top"
+                                                         Height="663"
+                                                         local:FocusOnPageFocusGained.VirtualizingSelectorSelectedItem="True">
+                                        <!--MODS_ROWS-->
+                                        <local:SpinnerControl Label="{Binding Heading, Source={StaticResource A_DataItem_DriftHeadEnabled}}" Tag="{StaticResource A_DataItem_DriftHeadEnabled}" SelectedIndex="{Binding DriftHeadMotion}" ItemsSource="{Binding OnOffOptions}" Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                        <local:SpinnerControl Label="{local:Loc InGame.IDS_HudOption_HorizonPromoCarLabel}" Tag="{StaticResource A_DataItem_HorizonPromoCarLabel}" SelectedIndex="{Binding HorizonPromoCarLabel}" ItemsSource="{Binding OnOffOptions}" Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                        <Slider Value="{Binding DriftHeadMotionStrength, Converter={StaticResource A_Converter_Identity}}"
+                                                Tag="{StaticResource A_DataItem_DriftHeadMotionStrength}"
+                                                Style="{StaticResource A_Style_Slider_Options_DriftHead}"  Visibility="Collapsed" />
+                                        <Slider Value="{Binding DriftHeadMotionLookSpeed, Converter={StaticResource A_Converter_Identity}}"
+                                                Tag="{StaticResource A_DataItem_DriftHeadMotionLookSpeed}"
+                                                Style="{StaticResource A_Style_Slider_Options_DriftHead}"  Visibility="Collapsed" />
+                                        <Slider Value="{Binding DriftHeadMotionRange, Converter={StaticResource A_Converter_Identity}}"
+                                                Tag="{StaticResource A_DataItem_DriftHeadMotionRange}"
+                                                Style="{StaticResource A_Style_Slider_Options_DriftHead}"  Visibility="Collapsed" />
+                                        <Slider x:Name="HUDSafeFrameHorizontalSpinner"
+                                                Value="{Binding HUDSafeFrameHorizontal}"
+                                                Tag="{StaticResource A_DataItem_HUDSafeFrameHorizontal}"
+                                                Style="{StaticResource A_Style_Slider_Options_HUD_SafeFrameHorizontal}"  Visibility="Collapsed" />
+                                        <Slider x:Name="HUDSafeFrameVerticalSpinner"
+                                                Value="{Binding HUDSafeFrameVertical}"
+                                                Tag="{StaticResource A_DataItem_HUDSafeFrameVertical}"
+                                                Style="{StaticResource A_Style_Slider_Options_HUD_SafeFrameVertical}"  Visibility="Collapsed" />
+                                        <local:SpinnerControl Label="{local:Loc InGame.IDS_HudOption_HideInactiveMouseOnHUD}"
+                                                                Tag="{StaticResource A_DataItem_HideInactiveMouseOnHUD}"
+                                                                SelectedIndex="{Binding HideInactiveMouseOnHUD}"
+                                                                ItemsSource="{Binding OnOffOptions}"
+                                                                Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                        <local:SpinnerControl Label="{local:Loc InGame.IDS_HudOption_LensEffects}"
+                                                                Tag="{StaticResource A_DataItem_LensEffects}"
+                                                                SelectedIndex="{Binding LensEffects}"
+                                                                ItemsSource="{Binding OnOffOptions}"
+                                                                Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                        <local:SpinnerControl Label="{local:Loc InGame.IDS_HudOption_OnlineFreeroamRewindMode}"
+                                                                Tag="{StaticResource A_DataItem_OnlineFreeroamRewindMode}"
+                                                                SelectedIndex="{Binding OnlineFreeroamRewindMode}"
+                                                                ItemsSource="{Binding OnOffOptions}"
+                                                                Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                        <local:SpinnerControl Label="{local:Loc InGame.IDS_HudOption_TelemetryDataOut}"
+                                                                Tag="{StaticResource A_DataItem_TelemetryDataOut}"
+                                                                SelectedIndex="{Binding TelemetryDataOut}"
+                                                                ItemsSource="{Binding OnOffOptions}"
+                                                                Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                        <local:SpinnerControl x:Name="TelemetryDataOutAddressControl"
+                                                                Label="{local:Loc InGame.IDS_HudOption_TelemetryDataOutAddress}"
+                                                                Tag="{StaticResource A_DataItem_TelemetryDataOutAddress}"
+                                                                SelectedIndex="0"
+                                                                ItemsSource="{Binding TelemetryDataOutAddressOptions}"
+                                                                Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                        <local:SpinnerControl x:Name="TelemetryDataOutPortControl"
+                                                              Label="{local:Loc InGame.IDS_HudOption_TelemetryDataOutPort}"
+                                                              Tag="{StaticResource A_DataItem_TelemetryDataOutPort}"
+                                                              SelectedIndex="0"
+                                                              ItemsSource="{Binding TelemetryDataOutPortOptions}"
+                                                              Style="{StaticResource A_Style_SpinnerControl_Default_InItemsList}"  Visibility="Collapsed" />
+                                    </local:CommonListBox>
+                                </Grid>
+
+                            </DockPanel>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <Grid Style="{StaticResource A_Style_Grid_HUDSafeFrameIndicators}"
+                  Margin="{Binding HUDSafeFrameMargin}">
+                <local:FZMaterial Style="{StaticResource A_Style_FZMaterial_HUDSafeFrameIndicator}"
+                                  HorizontalAlignment="Left"
+                                  VerticalAlignment="Top">
+                    <local:FZMaterial.RenderTransform>
+                        <RotateTransform Angle="90"/>
+                    </local:FZMaterial.RenderTransform>
+                </local:FZMaterial>
+                <local:FZMaterial Style="{StaticResource A_Style_FZMaterial_HUDSafeFrameIndicator}"
+                                  HorizontalAlignment="Left"
+                                  VerticalAlignment="Bottom" />
+                <local:FZMaterial Style="{StaticResource A_Style_FZMaterial_HUDSafeFrameIndicator}"
+                                  HorizontalAlignment="Right"
+                                  VerticalAlignment="Top">
+                    <local:FZMaterial.RenderTransform>
+                        <RotateTransform Angle="180"/>
+                    </local:FZMaterial.RenderTransform>
+                </local:FZMaterial>
+                <local:FZMaterial Style="{StaticResource A_Style_FZMaterial_HUDSafeFrameIndicator}"
+                                  HorizontalAlignment="Right"
+                                  VerticalAlignment="Bottom">
+                    <local:FZMaterial.RenderTransform>
+                        <RotateTransform Angle="270"/>
+                    </local:FZMaterial.RenderTransform>
+                </local:FZMaterial>
+            </Grid>
+        </Grid>
+    </Grid>
+</Page>

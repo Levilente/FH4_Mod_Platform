@@ -1,4 +1,4 @@
-// hooktest 0.2.4: detour slot 9 (offset 0x48) of the 3 candidate
+// hooktest 0.2.5: detour slot 9 (offset 0x48) of the 3 candidate
 // objects found by 0.2.3, count calls and log the SQL-looking
 // argument (3rd arg, FH6 CDatabase exec signature), forward
 // everything, restore after 90s. Read-only: no SQL executed by us.
@@ -65,13 +65,19 @@ template<int IDX>
 static uint64_t detour(void* self, void* out, void* sql, void* r9) {
     Candidate& c = g_cands[IDX];
     LONG n = InterlockedIncrement(&c.calls);
-    if (n <= 5) log_sql(IDX, sql);
+    if (n <= 5) say("cand%d args self=%p out=%p sql=%p r9=%p", IDX, self, out, sql, r9); log_sql(IDX, sql); log_sql(IDX, out);
     return c.original(self, out, sql, r9);
 }
 
 static DWORD WINAPI worker(LPVOID) {
-    say("hooktest 0.2.4 start, waiting 5s");
-    Sleep(5000);
+    say("hooktest 0.2.5 start, polling globals");
+    for (int t = 0; t < 120; t++) {
+        uintptr_t b = (uintptr_t)GetModuleHandleW(nullptr);
+        int ready = 0;
+        for (int i = 0; i < 3; i++) if (*(void**)(b + kGlobals[i])) ready++;
+        if (ready == 3) break;
+        Sleep(1000);
+    }
     uintptr_t base = (uintptr_t)GetModuleHandleW(nullptr);
     ExecFn detours[3] = {detour<0>, detour<1>, detour<2>};
     for (int i = 0; i < 3; i++) {
@@ -108,7 +114,7 @@ static DWORD WINAPI worker(LPVOID) {
         }
         say("cand%d total calls=%ld", i, (long)c.calls);
     }
-    say("hooktest 0.2.4 done, vtables restored");
+    say("hooktest 0.2.5 done, vtables restored");
     return 0;
 }
 
@@ -116,7 +122,7 @@ extern "C" __declspec(dllexport) void FH4ModInit(const char* mods_dir) {
     InitializeCriticalSection(&g_cs);
     g_log = std::string(mods_dir) + "\\hooktest.log";
     FILE* f = fopen(g_log.c_str(), "w");
-    if (f) { fprintf(f, "hooktest 0.2.4 init\n"); fclose(f); }
+    if (f) { fprintf(f, "hooktest 0.2.5 init\n"); fclose(f); }
     HANDLE t = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
     if (t) CloseHandle(t);
 }

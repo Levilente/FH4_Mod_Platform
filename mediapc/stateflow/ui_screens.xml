@@ -1,0 +1,5247 @@
+<stategroup id="ui_screens">
+  <state id="show_hud_and_continue">
+    <parameter id="wait_to_play_intro" type="bool" value="false" />
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+
+
+    <node id="should_wait_to_play_intro" state="global.check_bool" argument="{wait_to_play_intro}">
+      <exit id="true" target="prevent_play_into" />
+      <exit id="false" target="_clear_sticky" />
+    </node>
+
+    <node id="prevent_play_into" state="global.add_sticky" name="PreventPlayIntro" type="bool" data="true" />
+    <node id="_is_telemetry_hud_enabled" state="global.is_telemetry_hud_enabled">
+      <exit id="yes" target="show_telemetry_hud.enterback" />
+      <exit id="no" target="_is_route_create_state" />
+    </node>
+
+    <node id="show_telemetry_hud" state="show_telemetry_hud" wait_for_enter="{NOT {wait_to_play_intro}}">
+      <entry id="enter" />
+      <entry id="enterback" />
+    </node>
+
+    <node id="_broadcast_event" state="global.broadcast_event" event="ShowHudAndContinue" />
+    <node id="continue" state="global.log_message" message_to_log="show_hud_and_continue completed">
+      <exit target=".exit" />
+    </node>
+
+    <node id="_is_route_create_state" state="route_blueprint.is_route_create_state">
+      <exit id="yes" target="_show_route_blueprint_hud_and_continue" />
+      <exit id="no" target="_is_create_flow_running" />
+    </node>
+
+    <node id="_show_route_blueprint_hud_and_continue" state="show_route_blueprint_hud_and_continue">
+      <exit target="continue" />
+    </node>
+
+    <node id="_is_create_flow_running" state="bucket_list_blueprint.is_create_flow_running">
+      <exit id="yes" target="_show_challenge_creation_hud_and_continue" />
+      <exit id="no" target="show_default_hud.enterback" />
+    </node>
+
+    <node id="_show_challenge_creation_hud_and_continue" state="show_challenge_creation_hud_and_continue">
+      <exit target="continue" />
+    </node>
+
+    <node id="show_default_hud" state="show_default_hud" wait_for_enter="{NOT {wait_to_play_intro}}">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit target="_broadcast_event" />
+    </node>
+
+    <node id="_clear_sticky" state="global.clear_sticky" name="PreventPlayIntro">
+      <exit target="_is_telemetry_hud_enabled" />
+    </node>
+  </state>
+
+  <private_state id="show_default_hud">
+    <entry id="enter" target=".exit" />
+    <entry id="enterback" target=".exit" />
+
+    <parameter id="wait_for_enter" type="bool" value="true" />
+
+    <behavior id="UIPageHud" isBack="{IsEntry enterback}" waitForEnter="{wait_for_enter}" />
+  </private_state>
+
+  <private_state id="show_telemetry_hud">
+    <entry id="enter" target=".exit" />
+    <entry id="enterback" target=".exit" />
+
+    <parameter id="wait_for_enter" type="bool" value="true" />
+
+    <behavior id="UIPageTelemetry" isBack="{IsEntry enterback}" waitForEnter="{wait_for_enter}" />
+  </private_state>
+
+  <state id="show_copter_hud">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageCopterHud" isBack="{IsEntry enterback}">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_loading_screen_with_message_and_continue">
+    <parameter id="loading_reason" type="string" value="" />
+    <parameter id="loading_subtitle" type="string" value="" />
+    <parameter id="force_reload" type="bool" value="false" />
+
+    <behavior id="AddSticky" name="NonFunctionalLoadingReason" type="string" data="{loading_reason}" />
+    <behavior id="AddSticky" name="NonFunctionalLoadingSubtitle" type="string" data="{loading_subtitle}" />
+    <behavior id="UIPageNonFunctionalLoading" force_reload="{force_reload}" />
+  </state>
+
+  <state id="show_loading_screen_and_continue">
+    <behavior id="UIPageNonFunctionalLoading" />
+  </state>
+
+  <state id="show_fmv_loading_screen_and_continue">
+    <parameter id="loading_reason" type="string" value="" />
+
+    <behavior id="AddSticky" name="LoadingReason" type="string" data="{loading_reason}" />
+    <behavior id="UIPageFMVLoading">
+      <transition id="video_finished" />
+    </behavior>
+  </state>
+
+  <state id="show_fmv_loading_screen_with_message_from_sticky">
+    <behavior id="UIPageFMVLoading">
+      <transition id="video_finished" />
+    </behavior>
+  </state>
+
+  <state id="show_season_transition_loading_with_message_from_sticky">
+    <entry target="." />
+    <exit id="video_finished" />
+
+    <behavior id="UIPageSeasonTransitionFMVLoading">
+      <transition id="video_finished" target=".video_finished" />
+    </behavior>
+  </state>
+
+  <state id="show_micro_loading_screen_and_continue">
+    <parameter id="fade_time" type="float" value=".5" />
+
+    <behavior id="CameraFade" time="{fade_time}" fadeType="FadeOut" force="true">
+      <transition id="OnReady" />
+    </behavior>
+
+
+    <node state="show_empty_scene_with_spinner_and_continue">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="show_telemetry_and_continue">
+    <behavior id="UIPageTelemetry" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+  </state>
+
+  <state id="show_empty_scene_and_continue">
+    <parameter id="wait_for_enter" type="bool" value="true" />
+
+    <behavior id="UIPageEmptyScene" waitForEnter="{wait_for_enter}" />
+  </state>
+
+  <state id="show_empty_scene_with_black_and_continue">
+    <behavior id="UIPageEmptySceneWithBlack" />
+  </state>
+
+  <state id="show_empty_scene_with_spinner_and_continue">
+    <parameter id="wait_for_enter" type="bool" value="true" />
+
+    <behavior id="UIPageEmptySceneWithSpinner" waitForEnter="{wait_for_enter}" />
+  </state>
+
+  <state id="show_empty_scene_with_minor_notifications_and_continue">
+    <behavior id="UIPageLimitedHudMinorNotification" />
+  </state>
+
+  <private_state id="show_empty_scene_for_radio_intro_and_continue">
+    <behavior id="UIPageLimitedHudRadioIntro" />
+  </private_state>
+
+  <state id="show_empty_scene_for_anna_intro_and_continue">
+    <behavior id="UIPageLimitedHudANNAIntro" />
+  </state>
+
+  <state id="show_empty_scene_with_press_button_prompt">
+    <behavior id="UIPageLimitedPressButtonPrompt" show_back_option="true" />
+  </state>
+
+  <state id="show_empty_scene_with_vignette_and_continue">
+    <behavior id="UIPageEmptySceneWithVignette" />
+  </state>
+
+  <state id="show_pause_menu_empty_scene_and_continue">
+    <behavior id="UIPagePauseMenuEmptyScene" />
+  </state>
+
+  <state id="show_tyre_check">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="upgrade" />
+    <exit id="cancel" />
+
+    <behavior id="UIPageTyreCheck" isBack="{IsEntry enterback}">
+      <transition id="cancel" target=".cancel" />
+      <transition id="upgrade" target=".upgrade" />
+      <transition id="continue" target=".continue" />
+    </behavior>
+  </state>
+
+  <state id="show_team_credits">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageTeamCredits">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="show_team_credits_video">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageTeamCreditsVideo">
+      <transition id="test" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <!--Pause Menu flow-->
+  <state id="show_my_profile">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="assists" />
+    <exit id="hud" />
+    <exit id="video" />
+    <exit id="audio" />
+    <exit id="team_credits" />
+    <exit id="character_select" />
+    <exit id="name_select" />
+    <exit id="video_pc" />
+    <exit id="input" />
+    <exit id="quick_chat_select" />
+    <exit id="stats" />
+    <exit id="language_select" />
+    <exit id="accessibility" />
+
+    <behavior id="UIPagePauseOptionsMenu" isBack="{IsEntry enterback}">
+      <transition id="assists" target=".assists" />
+      <transition id="audio" target=".audio" />
+      <transition id="video" target=".video" />
+      <transition id="video_pc" target=".video_pc" />
+      <transition id="input" target=".input" />
+      <transition id="hud" target=".hud" />
+      <transition id="team_credits" target=".team_credits" />
+      <transition id="character_select" target=".character_select" />
+      <transition id="name_select" target=".name_select" />
+      <transition id="quick_chat_select" target=".quick_chat_select" />
+      <transition id="language_select" target=".language_select" />
+      <transition id="accessibility" target=".accessibility" />
+      <transition id="stats" target=".stats" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_advanced_controller_options">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="controller_options" />
+
+    <behavior id="UIPageAdvancedControllerOptions">
+      <transition id="controller_options" target=".controller_options" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="not_implemented">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePlaceholder" force_reload="true">
+      <transition id="a" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="e3_forzathon_results">
+    <entry target="." />
+
+    <behavior id="UIPagePlaceholder" force_reload="true">
+      <transition id="a" />
+    </behavior>
+  </state>
+
+  <state id="show_video_options">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="accessibility" />
+
+    <behavior id="UIPageVideoOptions" isBack="{IsEntry enterback}">
+      <transition id="accessibility" target=".accessibility" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_audio_options">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageAudioOptions">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="accessibility_settings_flow">
+    <parameter id="flow_source_string" type="string" />
+    <parameter id="is_prerace" type="bool" value="false" />
+
+    <node state="show_accessibility_options" flow_source_string="{flow_source_string}" is_prerace="{is_prerace}">
+      <exit id="back" target="_try_reload_ui_for_colorblind_mode_flow" />
+    </node>
+
+    <node id="_try_reload_ui_for_colorblind_mode_flow" state="global.try_reload_ui_for_colorblind_mode_flow">
+      <exit id="not_required" target=".exit" />
+      <exit id="reloaded" target=".exit" />
+    </node>
+  </state>
+
+  <private_state id="show_accessibility_options">
+    <entry target="." />
+    <exit id="back" />
+
+    <parameter id="flow_source_string" type="string" />
+    <parameter id="is_prerace" type="bool" />
+
+    <behavior id="UIPageAccessibilityOptions" flow_source_string="{flow_source_string}" is_prerace="{is_prerace}">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_assist_options">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageAssistOptions">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_assist_options_prerace">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageAssistOptionsPreRace">
+      <transition id="back" target="_unload_cutscene" />
+    </behavior>
+
+
+    <node id="_unload_cutscene" state="global.unload_cutscene" cutscene_component_id="PreRaceGetReady" />
+    <node state="race_flow.setup_grid_ordering" />
+    <node state="global.load_cutscene_and_wait" cutscene_component_id="PreRaceGetReady">
+      <exit target=".back" />
+    </node>
+  </state>
+
+  <state id="show_mods_options">
+    <entry target="." />
+    <exit id="back" />
+    <behavior id="UIPageModsOptions">
+      <transition id="back" target=".back" />
+    </behavior>
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_hud_options">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageHudOptions">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="lock_map">
+    <behavior id="LockMapOpen" lock="true" />
+  </state>
+
+  <private_state id="unlock_map">
+    <behavior id="LockMapOpen" lock="false" />
+  </private_state>
+
+  <state id="set_map_close_on_destination_select">
+    <behavior id="MapSetCloseOnDestinationSelect" set="true" />
+  </state>
+
+  <state id="set_map_instruction">
+    <parameter id="instruction" type="string" />
+
+    <behavior id="SetMapInstruction" set="true" instruction="{instruction}" />
+  </state>
+
+  <state id="set_map_filters">
+    <parameter id="filters" type="string" />
+    <parameter id="visibility" type="string" value="Shown" />
+    <parameter id="custom_tags" type="string" value="" />
+
+    <behavior id="SetMapFilters" set="true" filters="{filters}" custom_tags="{custom_tags}" visibility="{visibility}" />
+  </state>
+
+  <state id="clear_map_filters">
+    <behavior id="SetMapFilters" set="false" filters="" visibility="Shown" />
+  </state>
+
+  <state id="disable_world_render">
+    <behavior id="SetSimulationRender" on_enter="false" on_exit="false" />
+  </state>
+
+  <state id="enable_world_render">
+    <behavior id="SetSimulationRender" on_enter="true" on_exit="true" />
+  </state>
+
+  <state id="show_map_scene">
+    <exit id="join_activity_event" />
+    <exit id="return_to_hud" />
+    <exit id="intiate_fast_travel" />
+    <exit id="campaign_screen" />
+    <exit id="back" />
+
+    <parameter id="ShowTrackOnlyMap" type="bool" value="false" />
+
+    <node id="check_if_should_use_track_defined_map" state="global.check_bool" argument="{ShowTrackOnlyMap}">
+      <exit id="true" target="default_show_map_scene_internal" />
+      <exit id="false" target="select_map_scene_from_context" />
+    </node>
+
+    <node id="default_show_map_scene_internal" state="show_map_scene_internal">
+      <exit id="join_activity_event" target=".join_activity_event" />
+      <exit id="return_to_hud" target=".return_to_hud" />
+      <exit id="intiate_fast_travel" target=".intiate_fast_travel" />
+      <exit id="campaign_screen" target=".campaign_screen" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="select_map_scene_from_context" state="select_map_scene_from_context">
+      <exit id="join_activity_event" target=".join_activity_event" />
+      <exit id="return_to_hud" target=".return_to_hud" />
+      <exit id="intiate_fast_travel" target=".intiate_fast_travel" />
+      <exit id="campaign_screen" target=".campaign_screen" />
+      <exit id="back" target=".back" />
+      <exit id="go_to_default_map" target="default_show_map_scene_internal" />
+    </node>
+  </state>
+
+  <private_state id="select_map_scene_from_context">
+    <exit id="join_activity_event" />
+    <exit id="return_to_hud" />
+    <exit id="intiate_fast_travel" />
+    <exit id="campaign_screen" />
+    <exit id="back" />
+    <exit id="go_to_default_map" />
+
+    <node id="is_eliminator_context" state="network.switch_on_network_session_helper" method="IsSessionEliminator" network_requirement="None">
+      <exit id="true" target="eliminator_context_map_scene_internal" />
+      <exit id="false" target=".go_to_default_map" />
+    </node>
+
+    <node id="eliminator_context_map_scene_internal" state="show_map_scene_internal" MapSceneState="show_map_eliminator">
+      <exit id="join_activity_event" target=".join_activity_event" />
+      <exit id="return_to_hud" target=".return_to_hud" />
+      <exit id="intiate_fast_travel" target=".intiate_fast_travel" />
+      <exit id="campaign_screen" target=".campaign_screen" />
+      <exit id="back" target=".back" />
+    </node>
+  </private_state>
+
+  <private_state id="show_map_scene_internal">
+    <exit id="join_activity_event" />
+    <exit id="return_to_hud" />
+    <exit id="intiate_fast_travel" />
+    <exit id="campaign_screen" />
+    <exit id="back" />
+
+    <parameter id="MapSceneState" type="state" value="{TrackStateProperty ShowMapSceneState}" />
+
+    <behavior id="SendEventWrapper" event="EnteringMapScene" exit_event="ExitingMapScene" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".return_to_hud" />
+    </behavior>
+
+    <behavior id="LoadMainMapProfilesWrapper" />
+
+    <node id="__{TrackStateProperty ShowMapSceneState}" state="{MapSceneState}">
+      <exit id="join_activity_event" target=".join_activity_event" />
+      <exit id="return_to_hud" target=".return_to_hud" />
+      <exit id="intiate_fast_travel" target=".intiate_fast_travel" />
+      <exit id="campaign_screen" target=".campaign_screen" />
+      <exit id="back" target=".back" />
+    </node>
+  </private_state>
+
+  <private_state id="show_mainland_map_scene">
+    <exit id="join_activity_event" />
+    <exit id="return_to_hud" />
+    <exit id="intiate_fast_travel" />
+    <exit id="campaign_screen" />
+    <exit id="back" />
+
+    <behavior id="UIPageMapScene">
+      <transition id="join_activity_event" target="restore_render_mode_join_activity_event" />
+      <transition id="return_to_hud" target="restore_render_mode_return_to_hud" />
+      <transition id="intiate_fast_travel" target="restore_render_mode_intiate_fast_travel" />
+      <transition id="campaign_screen" target="restore_render_mode_campaign_screen" />
+      <transition id="back" target="restore_render_mode_back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="restore_render_mode_return_to_hud" />
+    </behavior>
+
+
+    <node state="global.switch_render_mode" mode="RenderDisable" />
+    <node state="pause.is_whitespace_valid_for_mode">
+      <exit id="yes" target="_set_player_held_flag" />
+      <exit id="no" target="." />
+    </node>
+
+    <node id="_set_player_held_flag" state="network.set_player_held_flag" isPlayerHeld="true" reason="map" />
+    <node state="network.set_player_fade_flag" isFadingIn="false" reason="map">
+      <exit target="." />
+    </node>
+
+    <node id="restore_render_mode_join_activity_event" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_join_activity_event" state="network.set_player_held_flag" isPlayerHeld="false" reason="map" />
+    <node id="unset_player_fade_flag_join_activity_event" state="network.set_player_fade_flag" isFadingIn="true" reason="map">
+      <exit target=".join_activity_event" />
+    </node>
+
+    <node id="restore_render_mode_return_to_hud" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_join_return_to_hud" state="network.set_player_held_flag" isPlayerHeld="false" reason="map" />
+    <node id="unset_player_fade_flag_join_return_to_hud" state="network.set_player_fade_flag" isFadingIn="true" reason="map">
+      <exit target=".return_to_hud" />
+    </node>
+
+    <node id="restore_render_mode_intiate_fast_travel" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_intiate_fast_travel" state="network.set_player_held_flag" isPlayerHeld="false" reason="map" />
+    <node id="unset_player_fade_flag_intiate_fast_travel" state="network.set_player_fade_flag" isFadingIn="true" reason="map">
+      <exit target=".intiate_fast_travel" />
+    </node>
+
+    <node id="restore_render_mode_campaign_screen" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_my_horizon_life" state="network.set_player_held_flag" isPlayerHeld="false" reason="map" />
+    <node id="unset_player_fade_flag_my_horizon_life" state="network.set_player_fade_flag" isFadingIn="true" reason="map">
+      <exit target=".campaign_screen" />
+    </node>
+
+    <node id="restore_render_mode_back" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_back" state="network.set_player_held_flag" isPlayerHeld="false" reason="map" />
+    <node id="unset_player_fade_flag_back" state="network.set_player_fade_flag" isFadingIn="true" reason="map">
+      <exit target=".back" />
+    </node>
+  </private_state>
+
+  <state id="show_campaign_route_select">
+    <exit id="back" />
+
+    <behavior id="OnParentTransition" />
+
+    <node id="__{TrackStateProperty ShowCampaignRouteSelectSceneState}" state="{TrackStateProperty ShowCampaignRouteSelectSceneState}">
+      <exit id="back" target=".back" />
+    </node>
+  </state>
+
+  <private_state id="show_mainland_campaign_route_select">
+    <exit id="back" />
+
+    <behavior id="UIPageCampaignRouteSelect">
+      <transition id="back" target="enable_world_render_back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="enable_world_render_back" />
+    </behavior>
+
+
+    <node id="disable_world_render" state="global.switch_render_mode" mode="RenderDisable">
+      <exit target="." />
+    </node>
+
+    <node id="enable_world_render_back" state="global.switch_render_mode_race">
+      <exit target=".back" />
+    </node>
+  </private_state>
+
+  <state id="should_show_map_for_animation">
+    <entry target="." />
+    <exit id="yes" />
+    <exit id="no" />
+
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCallBoolSwitch" method="HasPendingAnimations" map_id="{map_id}">
+      <transition id="true" target=".yes" />
+      <transition id="false" target=".no" />
+    </behavior>
+  </state>
+
+  <state id="should_show_map_for_animation_type">
+    <entry target="." />
+    <exit id="yes" />
+    <exit id="no" />
+
+    <parameter id="animation_type" type="string" />
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCallBoolSwitch" method="HasPendingAnimationsOfType" argument="{animation_type}" map_id="{map_id}">
+      <transition id="true" target=".yes" />
+      <transition id="false" target=".no" />
+    </behavior>
+  </state>
+
+  <state id="has_pending_map_animations">
+    <entry target="." />
+    <exit id="yes" />
+    <exit id="no" />
+
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCallBoolSwitch" method="HasPendingAnimations" map_id="{map_id}">
+      <transition id="true" target=".yes" />
+      <transition id="false" target=".no" />
+    </behavior>
+  </state>
+
+  <state id="clear_all_queued_map_animations">
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCall" method="ClearQueuedAnimations" map_id="{map_id}" />
+  </state>
+
+  <state id="postpone_map_animations_not_of_type">
+    <parameter id="type" type="string" />
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCall" method="PostponeAnimationsNotOfType" argument="{type}" map_id="{map_id}" />
+  </state>
+
+  <state id="hide_all_elements_in_animation_queue">
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCall" method="HideAllElementsInAnimationQueue" map_id="{map_id}" />
+  </state>
+
+  <state id="requeue_postponed_map_animations">
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCall" method="RequeuePostponedAnimations" map_id="{map_id}" />
+  </state>
+
+  <state id="show_photo_gallery_scene">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePopupLoadSavePhotoCuration">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_tombola">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageTombola">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_super_tombola">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageSuperTombola">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="show_tombola_debug">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageTombolaDebug">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_super_tombola_debug">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageSuperTombolaDebug">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_skill_tree_menu">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="tombola" />
+    <exit id="exit_pause" />
+    <exit id="super_tombola" />
+
+    <behavior id="UIPageSkillTreeMenu">
+      <transition id="tombola" target=".tombola" />
+      <transition id="super_tombola" target=".super_tombola" />
+      <transition id="exit_pause" target=".exit_pause" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <!--This scene is the show_skill_tree_menu but with out a defined tombola transition to fix bug 263663.
+      When adding the tombola support to festival site remove this extra state after fixing the flow-->
+  <state id="show_skill_tree_menu_festival_site">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="exit_pause" />
+
+    <behavior id="UIPageSkillTreeMenu">
+      <transition id="exit_pause" target=".exit_pause" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_mulligan_menu">
+    <entry target="." />
+    <exit id="view_replay" />
+    <exit id="return_to_hud" />
+    <exit id="return_to_telemetry" />
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".return_to_hud" />
+    </behavior>
+
+    <behavior id="UIPageMulliganMenu">
+      <transition id="view_replay" target=".view_replay" />
+      <transition id="return_to_hud" target=".return_to_hud" />
+      <transition id="return_to_telemetry" target=".return_to_telemetry" />
+    </behavior>
+  </state>
+
+  <state id="show_photo_mode">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePhotoMode">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="EnableMixerSnapshotWrapper" snapshot="FLOW_Paused" paramList="Fade_in=0.2,Fade_out=0.2" />
+  </state>
+
+  <state id="show_photo_collection">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectPhotoCollection">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_online_adventure_flyer_view">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="to_car_select" />
+    <exit id="kick_for_inactivity" />
+    <exit id="reload_flyer" />
+    <exit id="timed_out" />
+
+    <behavior id="UIPageOnlineAdventureFlyerView" isBack="{IsEntry enterback}">
+      <transition id="enter_event" target=".to_car_select" />
+      <transition id="reload_flyer" target="_show_empty_scene_and_continue#2" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_show_empty_scene_and_continue" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="LocalForUi" allow_ui_override="false">
+      <transition id="Complete" target="check_if_player_is_afk_on_flyer" />
+    </behavior>
+
+
+    <node id="_show_empty_scene_and_continue#2" state="show_empty_scene_and_continue">
+      <exit target=".reload_flyer" />
+    </node>
+
+    <node id="_show_empty_scene_and_continue" state="show_empty_scene_and_continue">
+      <exit target=".timed_out" />
+    </node>
+
+    <node id="check_if_player_is_afk_on_flyer" state="is_player_afk_on_flyer">
+      <exit id="yes" target="_is_custom" />
+      <exit id="no" target="_show_empty_scene_and_continue" />
+    </node>
+
+    <node id="_is_custom" state="network_road_trip.is_custom">
+      <exit id="true" target="_show_empty_scene_and_continue" />
+      <exit id="false" target="_show_empty_scene_and_continue#1" />
+    </node>
+
+    <node id="_show_empty_scene_and_continue#1" state="show_empty_scene_and_continue">
+      <exit target=".kick_for_inactivity" />
+    </node>
+  </state>
+
+  <private_state id="is_player_afk_on_flyer">
+    <entry target="." />
+    <exit id="yes" />
+    <exit id="no" />
+
+    <behavior id="ComponentMethodCallBoolSwitch" entity_id="network_session/coordinator" full_id="true" component_id="inactive_timeout" method="AnyButtonPressed">
+      <transition id="true" target=".no" />
+      <transition id="false" target=".yes" />
+    </behavior>
+  </private_state>
+
+  <state id="show_creating_private_online_adventure_flyer_view">
+    <entry id="change_car" target="." />
+    <entry id="use_current_car" target="." />
+    <exit id="change_car" />
+    <exit id="use_current_car" />
+
+    <behavior id="UIPageOnlineAdventureFlyerView">
+      <transition id="enter_event" target="__wait_for_server_started" />
+      <transition id="reload_flyer" target="_assert" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_show_empty_scene_and_continue" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="LocalForUi" allow_ui_override="false">
+      <transition id="Complete" target="__wait_for_server_started" />
+    </behavior>
+
+
+    <node id="__wait_for_server_started" state="network_road_trip.wait_for_server_started" />
+    <node id="_show_empty_scene_and_continue" state="show_empty_scene_and_continue" />
+    <node state="global.check_bool" argument="{IsEntry change_car}">
+      <exit id="true" target=".change_car" />
+      <exit id="false" target=".use_current_car" />
+    </node>
+
+    <node id="_assert" state="global.assert" assert_message="Did not expect a flyer reload event during private session creation flow">
+      <exit target="__wait_for_server_started" />
+    </node>
+  </state>
+
+  <state id="show_online_adventure_player_list">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="start_adventure" />
+
+    <behavior id="UIPageOnlineAdventurePlayerList">
+      <transition id="start_adventure" target=".start_adventure" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_online_player_list">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageOnlinePlayerList">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_online_party_list">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="online_friend_list" />
+
+    <behavior id="UIPageOnlinePartyList">
+      <transition id="online_friend_list" target=".online_friend_list" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_online_friend_list">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageOnlineFriendList">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_message_center">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="rivals_monthly_select" />
+    <exit id="rivals_event_select" />
+    <exit id="marketplace_pack_select" />
+    <exit id="tombola" />
+    <exit id="super_tombola" />
+    <exit id="auction" />
+
+    <behavior id="UIPageMessageCenter">
+      <transition id="rivals_monthly_select" target=".rivals_monthly_select" />
+      <transition id="rivals_event_select" target=".rivals_event_select" />
+      <transition id="marketplace_pack_select" target=".marketplace_pack_select" />
+      <transition id="tombola" target=".tombola" />
+      <transition id="super_tombola" target=".super_tombola" />
+      <transition id="auction" target=".auction" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_message_center_rivals">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="rivals_monthly_select" />
+    <exit id="rivals_event_select" />
+    <exit id="marketplace_pack_select" />
+
+    <behavior id="UIPageMessageCenterRivals">
+      <transition id="rivals_monthly_select" target=".rivals_monthly_select" />
+      <transition id="rivals_event_select" target=".rivals_event_select" />
+      <transition id="marketplace_pack_select" target=".marketplace_pack_select" />
+      <transition id="tombola" target=".back" />
+      <transition id="super_tombola" target=".back" />
+      <transition id="auction" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_message_center_business_earnings">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageMessageCenterBusinessEarnings">
+      <transition id="rivals_monthly_select" target=".back" />
+      <transition id="rivals_event_select" target=".back" />
+      <transition id="marketplace_pack_select" target=".back" />
+      <transition id="tombola" target=".back" />
+      <transition id="super_tombola" target=".back" />
+      <transition id="auction" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_replay_hud">
+    <entry target="." />
+    <exit id="quit_from_replay_theatre" />
+    <exit id="quit_from_instant_replay" />
+    <exit id="quit_from_post_race_replay" />
+    <exit id="photo_mode" />
+
+    <behavior id="UIPageReplayHud">
+      <transition id="quit_from_replay_theatre" target=".quit_from_replay_theatre" />
+      <transition id="quit_from_instant_replay" target=".quit_from_instant_replay" />
+      <transition id="quit_from_post_race_replay" target=".quit_from_post_race_replay" />
+      <transition id="photo_mode" target=".photo_mode" />
+    </behavior>
+
+    <behavior id="EnableMixerSnapshotWrapper" snapshot="BASE_Replay" />
+  </state>
+
+  <state id="show_e3_select_car_confirm">
+    <entry target="." />
+    <exit id="select_car" />
+    <exit id="timeout" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectConfirmE3">
+      <transition id="confirm" target=".select_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="HasDemoStartTimerElapsed">
+      <transition id="yes" target=".timeout" />
+    </behavior>
+  </state>
+
+  <state id="show_pause_menu_tiled">
+    <entry id="enter" target="_check_bool" />
+    <entry id="enterback" target="_rivals_unload_map_resources" />
+    <entry id="enter_mie_intro" target="mie_fade" />
+    <entry id="enter_network_diagnostics" target="." />
+    <exit id="back" />
+    <exit id="online_player_list" />
+    <exit id="online_party_list" />
+    <exit id="forza_events" />
+    <exit id="map" />
+    <exit id="photo_mode" />
+    <exit id="drone_mode" />
+    <exit id="my_profile" />
+    <exit id="online_public_roadtrip" />
+    <exit id="online_public_custom_roadtrip" />
+    <exit id="online_public_freeroam" />
+    <exit id="online_private_roadtrip" />
+    <exit id="mods_page" />
+    <exit id="online_settings_menu" />
+    <exit id="start_ugc" />
+    <exit id="message_center" />
+    <exit id="buy_cars" />
+    <exit id="my_cars" />
+    <exit id="tune_car" />
+    <exit id="auction_alerts" />
+    <exit id="barn_finds" />
+    <exit id="club_leaderboard" />
+    <exit id="photos" />
+    <exit id="blueprints" />
+    <exit id="create_community_challenge" />
+    <exit id="browse_community_challenges" />
+    <exit id="challenges" />
+    <exit id="super7" />
+    <exit id="super7_highstakes" />
+    <exit id="my_horizon_life" />
+    <exit id="season_planner" />
+    <exit id="series_rewards" />
+    <exit id="tombola" />
+    <exit id="super_tombola" />
+    <exit id="car_mastery" />
+    <exit id="extras_list" />
+    <exit id="quit_event" />
+    <exit id="restart_event" />
+    <exit id="return_to_single_player" />
+    <exit id="return_to_single_player_from_diagnostics" />
+    <exit id="photo_collection" />
+    <exit id="stats" />
+    <exit id="expansion_packs" />
+    <exit id="car_packs" />
+    <exit id="festival_rivals" />
+    <exit id="my_rivals" />
+    <exit id="monthly_rivals" />
+    <exit id="street_race_rivals" />
+    <exit id="showcase_rivals" />
+    <exit id="show_mie" />
+    <exit id="bucket_list_blueprint" />
+    <exit id="mountain_bucketlist" />
+    <exit id="return_to_game" />
+    <exit id="star_card" />
+    <exit id="grandmaster_players" />
+    <exit id="grandmaster_teams" />
+    <exit id="quick_chat_select" />
+    <exit id="treasure_hunt" />
+    <exit id="festival_pass" />
+    <exit id="car_collection" />
+    <exit id="brick_challenges" />
+    <exit id="online_eliminator" />
+    <exit id="launch_content_upsell" />
+    <exit id="rare_car_dealership" />
+
+    <parameter id="wait_for_enter" type="bool" value="true" />
+
+    <behavior id="UIPagePauseMenuTiled" isBack="{IsEntry enterback enter_mie_intro}" waitForEnter="{wait_for_enter}">
+      <transition id="map" target=".map" />
+      <transition id="photo_mode" target=".photo_mode" />
+      <transition id="drone_mode" target=".drone_mode" />
+      <transition id="my_profile" target=".my_profile" />
+      <transition id="online_player_list" target=".online_player_list" />
+      <transition id="online_party_list" target=".online_party_list" />
+      <transition id="quit_event" target=".quit_event" />
+      <transition id="restart_event" target=".restart_event" />
+      <transition id="quick_chat_select" target=".quick_chat_select" />
+      <transition id="festival_pass" target=".festival_pass" />
+      <transition id="star_card" target=".star_card" />
+      <transition id="return_to_game" target=".return_to_game" />
+      <transition id="season_planner" target=".season_planner" />
+      <transition id="tombola" target=".tombola" />
+      <transition id="super_tombola" target=".super_tombola" />
+      <transition id="message_center" target=".message_center" />
+      <transition id="forza_events" target=".forza_events" />
+      <transition id="car_collection" target=".car_collection" />
+      <transition id="treasure_hunt" target=".treasure_hunt" />
+      <transition id="brick_challenges" target=".brick_challenges" />
+      <transition id="super7" target=".super7" />
+      <transition id="super7_highstakes" target=".super7_highstakes" />
+      <transition id="series_rewards" target=".series_rewards" />
+      <transition id="grandmaster_players" target=".grandmaster_players" />
+      <transition id="grandmaster_teams" target=".grandmaster_teams" />
+      <transition id="buy_car" target=".buy_cars" />
+      <transition id="my_cars" target=".my_cars" />
+      <transition id="tune_car" target=".tune_car" />
+      <transition id="rare_car_dealership" target=".rare_car_dealership" />
+      <transition id="auction_alerts" target=".auction_alerts" />
+      <transition id="barn_finds" target=".barn_finds" />
+      <transition id="car_mastery" target=".car_mastery" />
+      <transition id="festival_rivals" target=".festival_rivals" />
+      <transition id="showcase_rivals" target=".showcase_rivals" />
+      <transition id="my_rivals" target=".my_rivals" />
+      <transition id="street_race_rivals" target=".street_race_rivals" />
+      <transition id="monthly_rivals" target=".monthly_rivals" />
+      <transition id="club_leaderboard" target=".club_leaderboard" />
+      <transition id="photos" target=".photos" />
+      <transition id="blueprints" target=".blueprints" />
+      <transition id="create_community_challenge" target=".create_community_challenge" />
+      <transition id="browse_community_challenges" target=".browse_community_challenges" />
+      <transition id="extras_list" target=".extras_list" />
+      <transition id="expansion_packs" target=".expansion_packs" />
+      <transition id="car_packs" target=".car_packs" />
+      <transition id="show_mie" target=".show_mie" />
+      <transition id="online_public_roadtrip" target=".online_public_roadtrip" />
+      <transition id="online_public_custom_roadtrip" target=".online_public_custom_roadtrip" />
+      <transition id="online_public_freeroam" target=".online_public_freeroam" />
+      <transition id="online_eliminator" target=".online_eliminator" />
+      <transition id="online_private_roadtrip" target=".online_private_roadtrip" />
+      <transition id="mods_page" target=".mods_page" />
+      <transition id="online_settings_menu" target=".online_settings_menu" />
+      <transition id="return_to_single_player" target=".return_to_single_player" />
+      <transition id="return_to_single_player_from_diagnostics" target=".return_to_single_player_from_diagnostics" />
+      <transition id="launch_hub_rewards" target="_show_forza_hub_rewards" />
+      <transition id="launch_content_upsell" target=".launch_content_upsell" />
+      <transition id="stats" target=".stats" />
+      <transition id="my_horizon_life" target=".my_horizon_life" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+
+
+    <node id="_check_bool" state="global.check_bool" argument="{wait_for_enter}">
+      <exit id="true" target="." />
+      <exit id="false" target=".back" />
+    </node>
+
+    <node id="_rivals_unload_map_resources" state="pause.rivals_unload_map_resources">
+      <exit target="." />
+    </node>
+
+    <node id="mie_fade" state="global.fade_in" />
+    <node id="mie_1" state="global.trigger_vo" target="WelcomeToOnline5" blocking="true" blockui="true" />
+    <node id="mie_2" state="global.trigger_vo" target="WelcomeToOnline6" blocking="true" blockui="true">
+      <exit target="." />
+    </node>
+
+    <node id="_show_forza_hub_rewards" state="pause.show_forza_hub_rewards">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="stats">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageMyStats">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="horizon_stories_solo_coop_slot_menu">
+    <entry target="." />
+    <exit id="solo" />
+    <exit id="coop" />
+    <exit id="back" />
+
+    <behavior id="UIPageHorizonStoriesSoloCoopSlotMenu">
+      <transition id="solo" target=".solo" />
+      <transition id="coop" target=".coop" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="horizon_stories_slot_menu">
+    <entry target="." />
+    <exit id="next_chapter" />
+    <exit id="chapter_select" />
+    <exit id="back" />
+
+    <behavior id="UIPageHorizonStoriesSlotMenu">
+      <transition id="next_chapter" target=".next_chapter" />
+      <transition id="chapter_select" target=".chapter_select" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="horizon_stories_chapter_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="chapter_leaderboard" />
+    <exit id="back" />
+
+    <behavior id="UIPageHorizonStoriesChapterSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="chapter_leaderboard" target=".chapter_leaderboard" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <!--Car Select flows-->
+  <private_state id="car_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectBuy" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="car_select_presets_buy">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectBuyPresets" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="subset_car_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageSubsetCarSelectBuy" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="car_pass_car_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectCarPass" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="trending_car_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageTrendingCarSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="car_select_discover">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectDiscover" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="car_buy_festival_upgrade">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectBuyFestivalUpgrade" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="select_rivals_discipline">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageRivalsDisciplineSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="monthly_rivals">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+    <exit id="change_rival" />
+    <exit id="server_error" />
+
+    <behavior id="UIPageMonthlyRivalsSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="change_rival" target=".change_rival" />
+      <transition id="server_error" target=".server_error" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="select_rivals_route">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageRivalsRouteSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="select_rivals_event">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+    <exit id="change_rival" />
+    <exit id="server_error" />
+
+    <behavior id="UIPageRivalsEventSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="change_rival" target=".change_rival" />
+      <transition id="server_error" target=".server_error" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <!--Garage flows-->
+  <state id="show_upgrades_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="auto_upgrade" />
+    <exit id="custom_upgrade" />
+    <exit id="preset_upgrade" />
+    <exit id="car_mastery" />
+    <exit id="tune_car" />
+    <exit id="back" />
+    <exit id="stats" />
+    <exit id="my_horizon_life" />
+
+    <behavior id="UIPageUpgradesMenu" isBack="{IsEntry enterback}">
+      <transition id="auto_upgrade" target=".auto_upgrade" />
+      <transition id="custom_upgrade" target=".custom_upgrade" />
+      <transition id="upgrade_presets" target=".preset_upgrade" />
+      <transition id="car_mastery" target=".car_mastery" />
+      <transition id="tune_car" target=".tune_car" />
+      <transition id="stats" target=".stats" />
+      <transition id="my_horizon_life" target=".my_horizon_life" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="show_quick_upgrade">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageQuickUpgrade">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_auto_upgrade">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageAutoUpgrade">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_preset_upgrade">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageUpgradeCarPreset">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <!--Garage: Change Car-->
+  <state id="car_select_garage">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="car_selected" />
+    <exit id="car_view" />
+    <exit id="new_car_selected" />
+    <exit id="view_new_car" />
+
+    <behavior id="UIPageCarSelectGarage" isBack="{IsEntry enterback}">
+      <transition id="car_selected" target=".car_selected" />
+      <transition id="new_car_selected" target=".new_car_selected" />
+      <transition id="car_view" target=".car_view" />
+      <transition id="view_new_car" target=".view_new_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="car_select_garage_pause_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="car_view" />
+    <exit id="deliver_car_to_player" />
+
+    <behavior id="UIPageCarSelectGaragePauseMenu" isBack="{IsEntry enterback}">
+      <transition id="car_selected" target=".deliver_car_to_player" />
+      <transition id="new_car_selected" target=".deliver_car_to_player" />
+      <transition id="car_view" target=".car_view" />
+      <transition id="view_new_car" target=".car_view" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="car_select_garage_start_auction">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="car_selected" />
+    <exit id="car_view" />
+
+    <behavior id="SetRichPresenceWrapper" event="RP_AUCTION_HOUSE" />
+    <behavior id="UIPageCarSelectStartAuctionMenu" isBack="{IsEntry enterback}">
+      <transition id="car_selected" target=".car_selected" />
+      <transition id="new_car_selected" target=".car_selected" />
+      <transition id="car_view" target=".car_view" />
+      <transition id="view_new_car" target=".car_view" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="car_select_barn_finds">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="car_selected" />
+    <exit id="car_view" />
+
+    <behavior id="UIPageCarSelectBarnFinds" isBack="{IsEntry enterback}">
+      <transition id="car_selected" target=".car_selected" />
+      <transition id="car_view" target=".car_view" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <!--Garage: Upgrade Car-->
+  <state id="select_upgrade_area">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="select_upgrade_type" />
+    <exit id="select_environment_for_test_drive" />
+    <exit id="tune_menu" />
+    <exit id="back" />
+    <exit id="select_wheel_style" />
+    <exit id="select_upgrade_wheel_category" />
+    <exit id="select_aspiration_upgrade" />
+    <exit id="select_upgrade_part" />
+
+    <behavior id="UIPageSelectUpgradeArea" isBack="{IsEntry enterback}">
+      <transition id="select_upgrade_type" target=".select_upgrade_type" />
+      <transition id="select_environment_for_test_drive" target=".select_environment_for_test_drive" />
+      <transition id="tune_menu" target=".tune_menu" />
+      <transition id="select_wheel_style" target=".select_wheel_style" />
+      <transition id="select_upgrade_wheel_category" target=".select_upgrade_wheel_category" />
+      <transition id="select_aspiration_upgrade" target=".select_aspiration_upgrade" />
+      <transition id="select_upgrade_part" target=".select_upgrade_part" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="select_upgrade_type">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="select_environment_for_test_drive" />
+    <exit id="tune_menu" />
+    <exit id="back" />
+    <exit id="select_wheel_style" />
+    <exit id="select_upgrade_wheel_category" />
+    <exit id="select_aspiration_upgrade" />
+    <exit id="select_upgrade_part" />
+
+    <behavior id="UIPageSelectUpgradeType" isBack="{IsEntry enterback}">
+      <transition id="select_environment_for_test_drive" target=".select_environment_for_test_drive" />
+      <transition id="tune_menu" target=".tune_menu" />
+      <transition id="select_wheel_style" target=".select_wheel_style" />
+      <transition id="select_upgrade_wheel_category" target=".select_upgrade_wheel_category" />
+      <transition id="select_aspiration_upgrade" target=".select_aspiration_upgrade" />
+      <transition id="select_upgrade_part" target=".select_upgrade_part" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="select_upgrade_part">
+    <entry target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="select_environment_for_test_drive" />
+    <exit id="tune_menu" />
+    <exit id="back" />
+    <exit id="select_wheel_style" />
+    <exit id="select_upgrade_wheel_category" />
+    <exit id="select_aspiration_upgrade" />
+    <exit id="select_upgrade_part" />
+
+    <behavior id="UIPageSelectUpgradePart" force_reload="true">
+      <transition id="select_environment_for_test_drive" target=".select_environment_for_test_drive" />
+      <transition id="tune_menu" target=".tune_menu" />
+      <transition id="select_wheel_style" target=".select_wheel_style" />
+      <transition id="select_upgrade_wheel_category" target=".select_upgrade_wheel_category" />
+      <transition id="select_aspiration_upgrade" target=".select_aspiration_upgrade" />
+      <transition id="select_upgrade_part" target=".select_upgrade_part" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="select_upgrade_aspiration">
+    <entry target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="select_environment_for_test_drive" />
+    <exit id="tune_menu" />
+    <exit id="back" />
+    <exit id="select_wheel_style" />
+    <exit id="select_upgrade_wheel_category" />
+    <exit id="select_aspiration_upgrade" />
+    <exit id="select_upgrade_part" />
+
+    <behavior id="UIPageSelectUpgradeAspriation" force_reload="true">
+      <transition id="select_environment_for_test_drive" target=".select_environment_for_test_drive" />
+      <transition id="tune_menu" target=".tune_menu" />
+      <transition id="select_wheel_style" target=".select_wheel_style" />
+      <transition id="select_upgrade_wheel_category" target=".select_upgrade_wheel_category" />
+      <transition id="select_aspiration_upgrade" target=".select_aspiration_upgrade" />
+      <transition id="select_upgrade_part" target=".select_upgrade_part" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="select_upgrade_wheel_category">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="select_environment_for_test_drive" />
+    <exit id="tune_menu" />
+    <exit id="back" />
+    <exit id="select_wheel_style" />
+    <exit id="select_upgrade_wheel_category" />
+    <exit id="select_aspiration_upgrade" />
+    <exit id="select_upgrade_part" />
+
+    <behavior id="UIPageSelectUpgradeWheelCategory" isBack="{IsEntry enterback}" force_reload="true">
+      <transition id="select_environment_for_test_drive" target=".select_environment_for_test_drive" />
+      <transition id="tune_menu" target=".tune_menu" />
+      <transition id="select_wheel_style" target=".select_wheel_style" />
+      <transition id="select_upgrade_wheel_category" target=".select_upgrade_wheel_category" />
+      <transition id="select_aspiration_upgrade" target=".select_aspiration_upgrade" />
+      <transition id="select_upgrade_part" target=".select_upgrade_part" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="select_upgrade_wheel_style">
+    <entry target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="select_environment_for_test_drive" />
+    <exit id="tune_menu" />
+    <exit id="back" />
+    <exit id="select_wheel_style" />
+    <exit id="select_upgrade_wheel_category" />
+    <exit id="select_aspiration_upgrade" />
+    <exit id="select_upgrade_part" />
+
+    <behavior id="UIPageSelectUpgradeWheelStyle" force_reload="true">
+      <transition id="select_environment_for_test_drive" target=".select_environment_for_test_drive" />
+      <transition id="tune_menu" target=".tune_menu" />
+      <transition id="select_wheel_style" target=".select_wheel_style" />
+      <transition id="select_upgrade_wheel_category" target=".select_upgrade_wheel_category" />
+      <transition id="select_aspiration_upgrade" target=".select_aspiration_upgrade" />
+      <transition id="select_upgrade_part" target=".select_upgrade_part" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="tune_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="back" />
+    <exit id="back_modified" />
+
+    <behavior id="UIPageTuneMenu" isBack="{IsEntry enterback}">
+      <transition id="back_modified" target=".back_modified" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="tune_menu_pre_race">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="back" />
+
+    <behavior id="UIPageTuneMenuPreRace" isBack="{IsEntry enterback}">
+      <transition id="back_modified" target=".back" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="tune_menu_without_upgrades">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="exit_upgrades_flow" />
+    <exit id="back" />
+    <exit id="back_modified" />
+
+    <behavior id="UIPageTuneMenu" isBack="{IsEntry enterback}">
+      <transition id="back_modified" target=".back_modified" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <!--Garage: Paint Car-->
+  <state id="livery_mode_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="group_layer_select" />
+    <exit id="layer_select" />
+    <exit id="paint_select" />
+    <exit id="back" />
+    <exit id="car_select" />
+    <exit id="stats" />
+    <exit id="my_horizon_life" />
+
+    <behavior id="UIPageLiveryModeSelect" isBack="{IsEntry enterback}">
+      <transition id="apply_decals" target=".layer_select" />
+      <transition id="create_vinyl_group" target=".group_layer_select" />
+      <transition id="paint_car" target=".paint_select" />
+      <transition id="car_select" target=".car_select" />
+      <transition id="stats" target=".stats" />
+      <transition id="my_horizon_life" target=".my_horizon_life" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="livery_group_layer_select">
+    <entry target="." />
+    <exit id="vinyl_select_new_layer" />
+    <exit id="vinyl_select" />
+    <exit id="decal_select_new_layer" />
+    <exit id="decal_select" />
+    <exit id="mask_select_new_layer" />
+    <exit id="mask_select" />
+    <exit id="position_layer" />
+    <exit id="position_sel_group" />
+    <exit id="position_group" />
+    <exit id="color_select_layer" />
+    <exit id="color_select_sel_group" />
+    <exit id="color_select_group" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryGroupLayerSelect">
+      <transition id="load_success" target=".position_group" />
+      <transition id="vinyl_select_new_layer" target=".vinyl_select_new_layer" />
+      <transition id="vinyl_select" target=".vinyl_select" />
+      <transition id="decal_select_new_layer" target=".decal_select_new_layer" />
+      <transition id="decal_select" target=".decal_select" />
+      <transition id="mask_select_new_layer" target=".mask_select_new_layer" />
+      <transition id="mask_select" target=".mask_select" />
+      <transition id="position_layer" target=".position_layer" />
+      <transition id="position_sel_group" target=".position_sel_group" />
+      <transition id="position_group" target=".position_group" />
+      <transition id="color_select_layer" target=".color_select_layer" />
+      <transition id="color_select_sel_group" target=".color_select_sel_group" />
+      <transition id="color_select_group" target=".color_select_group" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="livery_layer_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="vinyl_select_new_layer" />
+    <exit id="vinyl_select" />
+    <exit id="decal_select_new_layer" />
+    <exit id="decal_select" />
+    <exit id="mask_select_new_layer" />
+    <exit id="mask_select" />
+    <exit id="position_layer" />
+    <exit id="position_sel_group" />
+    <exit id="position_group" />
+    <exit id="color_select_layer" />
+    <exit id="color_select_sel_group" />
+    <exit id="color_select_group" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryLayerSelect" isBack="{IsEntry enterback}">
+      <transition id="load_success" target=".position_group" />
+      <transition id="vinyl_select_new_layer" target=".vinyl_select_new_layer" />
+      <transition id="vinyl_select" target=".vinyl_select" />
+      <transition id="decal_select_new_layer" target=".decal_select_new_layer" />
+      <transition id="decal_select" target=".decal_select" />
+      <transition id="mask_select_new_layer" target=".mask_select_new_layer" />
+      <transition id="mask_select" target=".mask_select" />
+      <transition id="position_layer" target=".position_layer" />
+      <transition id="position_sel_group" target=".position_sel_group" />
+      <transition id="position_group" target=".position_group" />
+      <transition id="color_select_layer" target=".color_select_layer" />
+      <transition id="color_select_sel_group" target=".color_select_sel_group" />
+      <transition id="color_select_group" target=".color_select_group" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_vinyl_select_new_layer">
+    <entry target="." />
+    <exit id="color_select_new_layer" />
+    <exit id="position_group" />
+
+    <!--needed - see OnVinylGroupDownloadReadyToExit-->
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryVinylSelectNewLayer">
+      <transition id="color_select_new_layer" target=".color_select_new_layer" />
+      <transition id="position_layer" target=".back" />
+      <transition id="position_group" target=".position_group" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_vinyl_select">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryVinylSelect">
+      <transition id="color_select_new_layer" target=".back" />
+      <transition id="position_layer" target=".back" />
+      <transition id="position_group" target=".back" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_decal_select_new_layer">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="position_layer" />
+
+    <!--needed - see OnVinylGroupDownloadReadyToExit-->
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryDecalSelectNewLayer" isBack="{IsEntry enterback}">
+      <transition id="color_select_new_layer" target=".back" />
+      <transition id="position_layer" target=".position_layer" />
+      <transition id="position_group" target=".back" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_decal_select">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryDecalSelect">
+      <transition id="color_select_new_layer" target=".back" />
+      <transition id="position_layer" target=".back" />
+      <transition id="position_group" target=".back" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_mask_select_new_layer">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="position_layer" />
+
+    <!--needed - see OnVinylGroupDownloadReadyToExit-->
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryMaskSelectNewLayer" isBack="{IsEntry enterback}">
+      <transition id="color_select_new_layer" target=".back" />
+      <transition id="position_layer" target=".position_layer" />
+      <transition id="position_group" target=".back" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_mask_select">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryMaskSelect">
+      <transition id="color_select_new_layer" target=".back" />
+      <transition id="position_layer" target=".back" />
+      <transition id="position_group" target=".back" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_color_select_new_layer">
+    <entry target="." />
+    <exit id="position_layer" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryColorSelectNewLayer">
+      <transition id="position_layer" target=".position_layer" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_position_layer">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="color_select_layer" />
+    <exit id="return_to_layer_select" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryPositionLayer" isBack="{IsEntry enterback}">
+      <transition id="color_select_layer" target=".color_select_layer" />
+      <transition id="color_select_sel_group" target=".color_select_layer" />
+      <transition id="color_select_group" target=".color_select_layer" />
+      <transition id="return_to_group_layer_select" target=".return_to_layer_select" />
+      <transition id="return_to_layer_select" target=".return_to_layer_select" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_color_select_layer">
+    <entry target="." />
+    <exit id="position_layer" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryColorSelectLayer">
+      <transition id="position_layer" target=".position_layer" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_position_group">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="color_select_group" />
+    <exit id="return_to_layer_select" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryPositionGroup" isBack="{IsEntry enterback}">
+      <transition id="color_select_layer" target=".color_select_group" />
+      <transition id="color_select_sel_group" target=".color_select_group" />
+      <transition id="color_select_group" target=".color_select_group" />
+      <transition id="return_to_group_layer_select" target=".return_to_layer_select" />
+      <transition id="return_to_layer_select" target=".return_to_layer_select" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_color_select_group">
+    <entry target="." />
+    <exit id="position_group" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryColorSelectGroup">
+      <transition id="position_layer" target=".position_group" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="livery_position_sel_group">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="color_select_sel_group" />
+    <exit id="return_to_layer_select" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryPositionSelGroup" isBack="{IsEntry enterback}">
+      <transition id="color_select_layer" target=".color_select_sel_group" />
+      <transition id="color_select_sel_group" target=".color_select_sel_group" />
+      <transition id="color_select_group" target=".color_select_sel_group" />
+      <transition id="return_to_group_layer_select" target=".return_to_layer_select" />
+      <transition id="return_to_layer_select" target=".return_to_layer_select" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="livery_color_select_sel_group">
+    <entry target="." />
+    <exit id="position_layer" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryColorSelectSelGroup">
+      <transition id="position_layer" target=".position_layer" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_paint_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="select_paint_color" />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryPaintSelect" isBack="{IsEntry enterback}">
+      <transition id="select_paint_color" target=".select_paint_color" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="livery_color_select_paint">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageLiveryColorSelectPaint">
+      <transition id="position_layer" target=".back" />
+      <transition id="return_to_livery_mode_select" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="show_camera_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageSpeedTrapLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_drift_zone_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageDriftZoneLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_danger_sign_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageDangerSignLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_trailblazer_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageTrailblazerLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_bucket_list_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageBucketListLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_rivals_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageRivalsLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_street_race_campaign_slot_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="_rivals_unload_map_resources" />
+    <exit id="solo" />
+    <exit id="coop" />
+    <exit id="pvp" />
+    <exit id="rivals" />
+    <exit id="switch_campaign_menu" />
+    <exit id="back" />
+
+    <behavior id="UIPageStreetRaceCampaignSlotMenu" isBack="{IsEntry enterback}">
+      <transition id="solo" target=".solo" />
+      <transition id="coop" target=".coop" />
+      <transition id="pvp" target=".pvp" />
+      <transition id="rivals" target=".rivals" />
+      <transition id="create_route" target=".back" />
+      <transition id="championship" target=".solo" />
+      <transition id="drag_run" target=".back" />
+      <transition id="switch_campaign_menu" target=".switch_campaign_menu" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+
+
+    <node id="_rivals_unload_map_resources" state="pause.rivals_unload_map_resources">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="show_showcase_campaign_slot_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="_rivals_unload_map_resources" />
+    <exit id="solo" />
+    <exit id="coop" />
+    <exit id="rivals" />
+    <exit id="back" />
+
+    <behavior id="UIPageShowCaseCampaignSlotMenu" isBack="{IsEntry enterback}">
+      <transition id="solo" target=".solo" />
+      <transition id="coop" target=".coop" />
+      <transition id="pvp" target=".back" />
+      <transition id="rivals" target=".rivals" />
+      <transition id="create_route" target=".back" />
+      <transition id="championship" target=".solo" />
+      <transition id="drag_run" target=".back" />
+      <transition id="switch_campaign_menu" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+
+
+    <node id="_rivals_unload_map_resources" state="pause.rivals_unload_map_resources">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="show_pre_race_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="quit" />
+    <exit id="start_race" />
+    <exit id="options" />
+    <exit id="difficulty" />
+    <exit id="tuning" />
+    <exit id="starting_grid" />
+    <exit id="standings" />
+    <exit id="quit_race" />
+    <exit id="stats" />
+    <exit id="my_horizon_life" />
+
+    <behavior id="UIPagePreRace" isBack="{IsEntry enterback}">
+      <transition id="start_race" target=".start_race" />
+      <transition id="options" target=".options" />
+      <transition id="difficulty" target=".difficulty" />
+      <transition id="tuning" target=".tuning" />
+      <transition id="starting_grid" target=".starting_grid" />
+      <transition id="quit_race" target=".quit" />
+      <transition id="standings" target=".standings" />
+      <transition id="stats" target=".stats" />
+      <transition id="my_horizon_life" target=".my_horizon_life" />
+      <transition id="back" target=".quit" />
+    </behavior>
+  </state>
+
+  <state id="starting_grid">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageStartingGrid">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_pre_race_online_ui">
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+
+
+    <node state="global.wait_for_time_or_event" event="TransitionUI" time="3">
+      <exit id="on_event" target="_show_pre_race_online_ui_internal" />
+      <exit id="on_timeout" target="_show_pre_race_online_ui_internal" />
+    </node>
+
+    <node id="_show_pre_race_online_ui_internal" state="show_pre_race_online_ui_internal" />
+  </state>
+
+  <private_state id="show_starting_grid">
+    <entry target="." />
+
+    <behavior id="UIPageStartingGrid">
+      <transition id="back" />
+    </behavior>
+
+    <behavior id="WaitForEvent" event="CutsceneLoopStarted">
+      <transition id="onReady" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_pre_race_online_ui_internal">
+    <behavior id="OnParentTransition" />
+
+    <node id="show_staring_grid" state="show_starting_grid" />
+    <node state="network.set_render_ready" />
+  </private_state>
+
+  <state id="show_pre_race_options_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="accessibility" />
+    <exit id="assists" />
+    <exit id="input" />
+    <exit id="hud" />
+    <exit id="audio" />
+    <exit id="video" />
+    <exit id="video_pc" />
+    <exit id="quick_chat_select" />
+    <exit id="stats" />
+    <exit id="my_horizon_life" />
+
+    <behavior id="UIPageGameOptionsMenu" isBack="{IsEntry enterback}">
+      <transition id="accessibility" target=".accessibility" />
+      <transition id="assists" target=".assists" />
+      <transition id="input" target=".input" />
+      <transition id="hud" target=".hud" />
+      <transition id="audio" target=".audio" />
+      <transition id="video" target=".video" />
+      <transition id="video_pc" target=".video_pc" />
+      <transition id="quick_chat_select" target=".quick_chat_select" />
+      <transition id="stats" target=".stats" />
+      <transition id="my_horizon_life" target=".my_horizon_life" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="show_pre_race_mountain_objectives">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePreRaceMountainObjectives">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_rivals_challenge_choice">
+    <entry target="." />
+    <exit id="accept" />
+    <exit id="cancel" />
+    <exit id="decline" />
+    <exit id="error" />
+
+    <behavior id="UIPagePostRaceRivalsChallengeChoice" force_reload="true">
+      <transition id="accept" target=".accept" />
+      <transition id="cancel" target=".cancel" />
+      <transition id="decline" target=".decline" />
+      <transition id="error" target=".error" />
+    </behavior>
+  </state>
+
+  <private_state id="show_post_race_continue">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceContinue">
+      <transition id="continue" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_post_race_finish_position">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceFinishPosition">
+      <transition id="continue" />
+    </behavior>
+  </private_state>
+
+  <state id="show_post_race_finish_position_and_continue">
+    <behavior id="UIPagePostRaceFinishPosition">
+      <transition id="continue" />
+    </behavior>
+  </state>
+
+  <private_state id="show_post_race_credits">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceCredits" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_post_race_team_scores">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceTeamScore" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_post_race_xp">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceXP" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+  </private_state>
+
+  <state id="show_post_race_tombola">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceTombola">
+      <transition id="back" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_super_tombola">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceSuperTombola">
+      <transition id="back" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_fans">
+    <entry target="." />
+
+    <behavior id="WaitForTime" time="5" at_least_one_frame="true">
+      <transition id="onReady" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_mountain_stars">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceMountainStars" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_bucketlist_stars">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceBucketListStars" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_car_reward">
+    <behavior id="UIPagePostRaceCarReward" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+
+
+    <node state="network.is_online_race">
+      <exit id="yes" target="_wait_for_time" />
+      <exit id="no" target="." />
+    </node>
+
+    <node id="_wait_for_time" state="global.wait_for_time" time="5" />
+  </state>
+
+  <state id="show_post_race_ugc_rating">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceUGCRating" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_championship_complete">
+    <entry target="." />
+
+    <behavior id="UIPagePostRaceChampionshipComplete" force_reload="true">
+      <transition id="continue" />
+    </behavior>
+  </state>
+
+  <private_state id="show_post_race_online_road_trip_complete_and_continue">
+    <behavior id="UIPagePostRaceOnlineRoadTripComplete">
+      <transition id="continue" />
+    </behavior>
+  </private_state>
+
+  <state id="show_post_race_championship_standings">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="restart" />
+    <exit id="replay" />
+
+    <behavior id="UIPageRoadTripChampionshipStandings">
+      <transition id="continue" target=".continue" />
+      <transition id="restart" target=".restart" />
+      <transition id="replay" target=".replay" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_online_championship_standings">
+    <exit id="continue" />
+
+    <parameter id="time" type="float" value="10" />
+
+    <behavior id="UIPageRoadTripChampionshipStandings" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".continue" />
+    </behavior>
+
+
+    <node id="wait_then_exit" state="global.wait_for_time" time="{time}">
+      <exit target=".continue" />
+    </node>
+  </state>
+
+  <state id="show_pre_race_championship_standings">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePreRaceChampionshipStandings">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_event_results">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="restart" />
+    <exit id="replay" />
+
+    <behavior id="UIPagePostRaceEventResults">
+      <transition id="continue" target=".continue" />
+      <transition id="restart" target=".restart" />
+      <transition id="replay" target=".replay" />
+    </behavior>
+  </state>
+
+  <private_state id="show_roadtrip_rewards">
+    <entry target="." />
+
+    <behavior id="UIPagePlaceholder">
+      <transition id="a" />
+    </behavior>
+  </private_state>
+
+  <!--Destination hub flows-->
+  <state id="destination_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="upgrade_car" />
+    <exit id="paint_car" />
+    <exit id="tune_car" />
+    <exit id="change_car" />
+    <exit id="barn_finds" />
+    <exit id="autoshow" />
+    <exit id="autoshow_presets" />
+    <exit id="subset_autoshow" />
+    <exit id="car_pass" />
+    <exit id="discover_autoshow" />
+    <exit id="dlc_autoshow" />
+    <exit id="forza_events_shop" />
+    <exit id="continue_roadtrip" />
+    <exit id="stats" />
+    <exit id="my_horizon_life" />
+    <exit id="back" />
+    <exit id="car_horn_select" />
+    <exit id="autovista" />
+    <exit id="license_plate" />
+    <exit id="character_customisation" />
+    <exit id="bargains" />
+    <exit id="featured_auctions" />
+    <exit id="featured_car" />
+    <exit id="auction_alerts" />
+    <exit id="my_auctions" />
+    <exit id="my_bids" />
+    <exit id="auction_search" />
+    <exit id="start_auction" />
+    <exit id="rare_cars" />
+    <exit id="elite_designs" />
+    <exit id="return_to_game" />
+    <exit id="car_packs" />
+    <exit id="launch_content_upsell" />
+    <exit id="drive" />
+    <exit id="rare_car_dealership" />
+
+    <behavior id="UIPageDestinationMenu" isBack="{IsEntry enterback}">
+      <transition id="upgrade_car" target=".upgrade_car" />
+      <transition id="paint_car" target=".paint_car" />
+      <transition id="tune_car" target=".tune_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="barn_finds" target=".barn_finds" />
+      <transition id="autoshow" target=".autoshow" />
+      <transition id="autoshow_presets" target=".autoshow_presets" />
+      <transition id="subset_autoshow" target=".subset_autoshow" />
+      <transition id="car_pass" target=".car_pass" />
+      <transition id="dlc_autoshow" target=".dlc_autoshow" />
+      <transition id="discover_autoshow" target=".discover_autoshow" />
+      <transition id="forza_events_shop" target=".forza_events_shop" />
+      <transition id="continue_roadtrip" target=".continue_roadtrip" />
+      <transition id="car_horns" target=".car_horn_select" />
+      <transition id="autovista" target=".autovista" />
+      <transition id="license_plate" target=".license_plate" />
+      <transition id="character_customisation" target=".character_customisation" />
+      <transition id="drive" target=".drive" />
+      <transition id="rare_car_dealership" target=".rare_car_dealership" />
+      <transition id="bargains" target=".bargains" />
+      <transition id="featured_auctions" target=".featured_auctions" />
+      <transition id="featured_car" target=".featured_car" />
+      <transition id="auction_alerts" target=".auction_alerts" />
+      <transition id="my_auctions" target=".my_auctions" />
+      <transition id="my_bids" target=".my_bids" />
+      <transition id="auction_search" target=".auction_search" />
+      <transition id="start_auction" target=".start_auction" />
+      <transition id="rare_cars" target=".rare_cars" />
+      <transition id="elite_designs" target=".elite_designs" />
+      <transition id="return_to_game" target=".return_to_game" />
+      <transition id="car_packs" target=".car_packs" />
+      <transition id="launch_content_upsell" target=".launch_content_upsell" />
+      <transition id="stats" target=".stats" />
+      <transition id="my_horizon_life" target=".my_horizon_life" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_in_world_car_select">
+    <entry target="." />
+    <exit id="select_car" />
+    <exit id="timeout" />
+
+    <behavior id="UIPageInWorldCarSelect">
+      <transition id="select_car" target=".select_car" />
+    </behavior>
+
+    <behavior id="HasDemoStartTimerElapsed">
+      <transition id="yes" target=".timeout" />
+    </behavior>
+  </state>
+
+  <state id="network_car_select_private_roadtrip_leader">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="change_car" />
+    <exit id="use_current_car" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectPrivateRoadTripLeader" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".change_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="selected_current_car" target=".use_current_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".use_current_car" />
+    </behavior>
+  </state>
+
+  <private_state id="network_car_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="change_car" />
+    <exit id="use_current_car" />
+    <exit id="use_default_car" />
+    <exit id="rent_car" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectRoadTripGarage" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".rent_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="selected_current_car" target=".use_current_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".use_default_car" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="RoadTripCarSelect" allow_ui_override="true">
+      <transition id="NotSet" target=".use_default_car" />
+      <transition id="Complete" target=".use_default_car" />
+    </behavior>
+  </private_state>
+
+  <private_state id="network_rental_car_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="use_rental_car" />
+    <exit id="back" />
+    <exit id="use_default_car" />
+
+    <behavior id="UIPageCarSelectRoadTripRentalCars" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".use_default_car" />
+      <transition id="change_car" target=".use_rental_car" />
+      <transition id="selected_current_car" target=".use_default_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".use_default_car" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="RoadTripCarSelect" allow_ui_override="true">
+      <transition id="NotSet" target=".use_default_car" />
+      <transition id="Complete" target=".use_default_car" />
+    </behavior>
+  </private_state>
+
+  <state id="network_event_results">
+    <exit id="continue" />
+
+    <behavior id="UIPagePostRaceEventResults" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="_clear_local_ui_countdown" />
+    </behavior>
+
+
+    <node state="global.is_playground_game">
+      <exit id="yes" target="_network_event_results_vo" />
+      <exit id="no" target="_is_timed_event" />
+    </node>
+
+    <node id="_network_event_results_vo" state="network_event_results_vo" />
+
+    <!--Screen must appear for at least 5 seconds, even if the parent is transitioning-->
+    <node id="wait_for_finish" state="network.wait_for_finish">
+      <exit id="OnReady" target="_set_spawning_universe_to_offline_free_roam" />
+    </node>
+
+    <node id="_set_spawning_universe_to_offline_free_roam" state="global.set_spawning_universe_to_offline_free_roam" move_spawned_cars="true" />
+    <node state="global.broadcast_event" event="NetworkFinaliseTeamResults" />
+    <node state="network.switch_on_session_type">
+      <exit id="life" target="wait_then_exit" />
+      <exit id="road_trip" target="_load_post_race_cutscenes" />
+      <exit id="event" target="wait_then_exit" />
+      <exit id="eliminator" target="wait_then_exit" />
+    </node>
+
+    <node id="wait_then_exit" state="global.wait_for_time" time="8" />
+    <node state="global.set_universe_to_private" />
+    <node state="network.disable_remote_car_prediction_in_race" />
+    <node id="_clear_local_ui_countdown" state="network.clear_local_ui_countdown">
+      <exit target=".continue" />
+    </node>
+
+    <node id="_load_post_race_cutscenes" state="network_road_trip.load_post_race_cutscenes">
+      <exit target="wait_then_exit" />
+    </node>
+
+    <node id="_is_timed_event" state="global.is_timed_event">
+      <exit id="yes" target="_network_event_results_vo" />
+      <exit id="no" target="_set_local_ui_countdown_from_race_end_countdown" />
+    </node>
+
+    <node id="_set_local_ui_countdown_from_race_end_countdown" state="network.set_local_ui_countdown_from_race_end_countdown">
+      <exit target="_network_event_results_vo" />
+    </node>
+  </state>
+
+  <private_state id="network_event_results_vo">
+    <node state="global.is_playground_game">
+      <exit id="yes" target="_network_event_results_vo_playground_game" />
+      <exit id="no" target=".exit" />
+    </node>
+
+    <node id="_network_event_results_vo_playground_game" state="network_event_results_vo_playground_game" />
+  </private_state>
+
+  <private_state id="network_event_results_vo_playground_game">
+    <behavior id="PlaygroundGamesVO" context="showing_post_game_results" />
+  </private_state>
+
+  <state id="race_sign_up_change_car">
+    <entry target="." />
+    <exit id="buy_car" />
+    <exit id="change_car" />
+    <exit id="selected_current_car" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectCareerGarage">
+      <transition id="buy_car" target=".buy_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="selected_current_car" target=".selected_current_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="race_sign_up_buy_car">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectCareerBuy" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="showcase_sign_up_menu">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPagePlaceholder">
+      <transition id="a" target=".continue" />
+      <transition id="b" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_video_player">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="skipped" />
+
+    <behavior id="UIPageVideoPlayer" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="skip" target=".skipped" />
+    </behavior>
+  </private_state>
+
+  <state id="show_video_player_and_continue">
+    <entry target=".continue" />
+    <exit id="continue" />
+
+    <behavior id="UIPageVideoPlayer" force_reload="false" />
+  </state>
+
+  <state id="show_club_level_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageClubLevelLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="wait_for_scoreboard">
+    <entry target="." />
+
+    <behavior id="ScoreboardManagerWaitForPostRace">
+      <transition id="OnFinished" />
+    </behavior>
+  </state>
+
+  <state id="show_australia_bucketlist_challenges">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="return_to_hud" />
+    <exit id="leaderboard" />
+
+    <behavior id="UIPageBucketListAustraliaProgress" isBack="{IsEntry enterback}">
+      <transition id="return_to_hud" target=".return_to_hud" />
+      <transition id="leaderboard" target=".leaderboard" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_grandmaster_player_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageGrandmasterLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_grandmaster_teams_leaderboard">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageGrandmasterTeamLeaderboard">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_mountain_bucketlist_challenges">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="return_to_hud" />
+    <exit id="leaderboard" />
+
+    <behavior id="UIPageBucketListMountainProgress" isBack="{IsEntry enterback}">
+      <transition id="return_to_hud" target=".return_to_hud" />
+      <transition id="leaderboard" target=".leaderboard" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_bucket_list_message_center">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="return_to_hud" />
+
+    <behavior id="UIPageMessageCenterBucketList" isBack="{IsEntry enterback}">
+      <transition id="return_to_hud" target=".return_to_hud" />
+      <transition id="rivals_monthly_select" target=".back" />
+      <transition id="rivals_event_select" target=".back" />
+      <transition id="marketplace_pack_select" target=".back" />
+      <transition id="tombola" target=".back" />
+      <transition id="super_tombola" target=".back" />
+      <transition id="auction" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="show_install_screen">
+    <entry target="." />
+
+    <parameter id="stage" type="string" value="Package" />
+
+    <behavior id="SetObservedInstallStage" stage="{stage}" />
+    <behavior id="UIPageWaitForInstall" />
+    <behavior id="WaitForInstallStage" stage="{stage}">
+      <transition id="onReady" />
+    </behavior>
+  </private_state>
+
+  <state id="show_expansion_install_screen_with_progress">
+    <entry target="." />
+    <exit id="installed" />
+    <exit id="cancelled" />
+
+    <parameter id="expansion" type="string" />
+
+    <behavior id="UIPageWaitForExpansionInstall" expansion="{expansion}">
+      <transition id="installed" target=".installed" />
+      <transition id="cancelled" target=".cancelled" />
+    </behavior>
+  </state>
+
+  <state id="show_expansion_install_popup_with_no_progress">
+    <entry target="." />
+    <exit id="installed" />
+    <exit id="cancelled" />
+
+    <parameter id="expansion" type="string" />
+
+    <behavior id="UIPageWaitForExpansionInstallPopup" expansion="{expansion}">
+      <transition id="installed" target=".installed" />
+      <transition id="back" target=".cancelled" />
+    </behavior>
+  </state>
+
+  <state id="show_expansion_install_options_popup">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+    <exit id="installing" />
+    <exit id="installed" />
+    <exit id="wait_for_install" />
+
+    <parameter id="expansion" type="string" />
+
+    <behavior id="UIPageExpansionInstallOptions" expansion="{expansion}">
+      <transition id="continue" target=".continue" />
+      <transition id="installing" target=".installing" />
+      <transition id="installed" target=".installed" />
+      <transition id="wait_for_install" target=".wait_for_install" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_install_screen_if_required">
+    <entry target="." />
+
+    <parameter id="stage" type="string" value="Package" />
+
+    <behavior id="IsInstallInProgress" stage="{stage}">
+      <transition id="yes" target="_show_install_screen" />
+      <transition id="no" />
+    </behavior>
+
+
+    <node id="_show_install_screen" state="show_install_screen" stage="{stage}" />
+  </state>
+
+  <state id="show_install_hog_popup">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageInstallHoGPopup">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="network_route_activation_public">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="cancel" />
+
+    <behavior id="UIPageOnlineEventOptions">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".cancel" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".cancel" />
+    </behavior>
+
+    <behavior id="NetworkDoesSessionHaveAtLeastXPlayers" num_players="2" skip_command_line="NetSessionEnableSinglePlayerFreeRoamEvents">
+      <transition id="No" target=".cancel" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="LocalForUi">
+      <transition id="Complete" target=".cancel" />
+    </behavior>
+  </state>
+
+  <state id="car_select_livery_garagecars">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+    <exit id="goto_allcars" />
+
+    <behavior id="UIPageCarSelectLiveryGarage" isBack="{IsEntry enterback}">
+      <transition id="continue_all_cars" target=".goto_allcars" />
+      <transition id="continue_car_selected" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="car_select_livery_allcars">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageCarSelectLiveryAllCars" isBack="{IsEntry enterback}">
+      <transition id="continue_car_selected" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="network_car_select_free_roam">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="change_car" />
+    <exit id="use_current_car" />
+    <exit id="use_default_car" />
+    <exit id="rent_car" />
+
+    <behavior id="UIPageCarSelectOnlineFreeRoamGarage" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".rent_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="selected_current_car" target=".use_current_car" />
+      <transition id="back" target=".use_default_car" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".use_default_car" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="LocalForUi">
+      <transition id="NotSet" target=".use_default_car" />
+      <transition id="Complete" target=".use_default_car" />
+    </behavior>
+  </private_state>
+
+  <private_state id="network_car_select_free_roam_leader">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="change_car" />
+    <exit id="use_current_car" />
+    <exit id="use_default_car" />
+    <exit id="rent_car" />
+    <exit id="exit" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectOnlineFreeRoamLeader" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".rent_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="selected_current_car" target=".use_current_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="LocalForUi">
+      <transition id="Complete" target=".use_default_car" />
+    </behavior>
+  </private_state>
+
+  <state id="network_car_select_eliminator">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="change_car" />
+    <exit id="back" />
+    <exit id="use_default_car" />
+
+    <behavior id="UIPageCarSelectOnlineEliminatorGarage" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".change_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="selected_current_car" target=".change_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".change_car" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdownEvent" type="LocalForUi" on_complete_broadcast_event="EliminatorPregameTimeOut" />
+  </state>
+
+  <private_state id="network_rental_car_select_free_roam">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="use_rental_car" />
+    <exit id="back" />
+    <exit id="use_default_car" />
+
+    <behavior id="UIPageCarSelectOnlineFreeRoamRentalCars" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".use_default_car" />
+      <transition id="change_car" target=".use_rental_car" />
+      <transition id="selected_current_car" target=".use_default_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".use_default_car" />
+    </behavior>
+
+    <behavior id="NetworkWaitForCountdown" type="LocalForUi">
+      <transition id="NotSet" target=".use_default_car" />
+      <transition id="Complete" target=".use_default_car" />
+    </behavior>
+  </private_state>
+
+  <state id="car_select_rivals_garage">
+    <entry id="enter" target="_rivals_unload_map_resources" />
+    <entry id="enterback" target="_rivals_unload_map_resources" />
+    <exit id="change_car" />
+    <exit id="rent_car" />
+    <exit id="use_current_car" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectRivalsGarage" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".rent_car" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="selected_current_car" target=".use_current_car" />
+      <transition id="back" target="_rivals_load_map_resources" />
+    </behavior>
+
+
+    <node id="_rivals_unload_map_resources" state="pause.rivals_unload_map_resources">
+      <exit target="." />
+    </node>
+
+    <node id="_rivals_load_map_resources" state="pause.rivals_load_map_resources">
+      <exit target=".back" />
+    </node>
+  </state>
+
+  <state id="car_select_rivals_rental">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="use_rental_car" />
+    <exit id="back" />
+
+    <behavior id="UIPageCarSelectRivalsRentalCars" isBack="{IsEntry enterback}">
+      <transition id="rent_car" target=".back" />
+      <transition id="change_car" target=".use_rental_car" />
+      <transition id="selected_current_car" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_rivals_results_menu">
+    <entry target="." />
+    <exit id="finish_racing" />
+    <exit id="continue_racing" />
+
+    <behavior id="UIPageRivalsResultsMenu">
+      <transition id="finish_racing" target=".finish_racing" />
+      <transition id="continue_racing" target=".continue_racing" />
+    </behavior>
+  </state>
+
+  <state id="marketplace_car_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageMarketplaceCarSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="marketplace_expansion_pack">
+    <entry target="." />
+
+    <behavior id="UIPageMarketplaceExpansionPacks">
+      <transition id="offer_selected" />
+      <transition id="back" />
+    </behavior>
+  </state>
+
+  <state id="marketplace_extras">
+    <entry target="." />
+
+    <behavior id="UIPageMarketplaceExtras">
+      <transition id="back" />
+    </behavior>
+  </state>
+
+  <state id="marketplace_car_pack">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="view_cars" />
+
+    <behavior id="UIPageMarketplaceCarPacks">
+      <transition id="offer_selected" target=".view_cars" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_view_car">
+    <entry target="." />
+    <exit id="get_in_car" />
+    <exit id="back" />
+
+    <parameter id="free_look_on" type="state" value="global.dummy_state" />
+    <parameter id="free_look_off" type="state" value="global.dummy_state" />
+
+    <behavior id="UIPageCarView">
+      <transition id="get_in_car" target=".get_in_car" />
+      <transition id="free_look_on" target="free_look_on" />
+      <transition id="free_look_off" target="free_look_off" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+
+    <node id="free_look_on" state="{free_look_on}">
+      <exit target="." />
+    </node>
+
+    <node id="free_look_off" state="{free_look_off}">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="show_view_car_from_pause">
+    <entry target="." />
+
+    <parameter id="free_look_on" type="state" value="global.dummy_state" />
+    <parameter id="free_look_off" type="state" value="global.dummy_state" />
+
+    <behavior id="UIPageCarViewPauseMenu">
+      <transition id="free_look_on" target="free_look_on" />
+      <transition id="free_look_off" target="free_look_off" />
+      <transition id="back" />
+    </behavior>
+
+
+    <node id="free_look_on" state="{free_look_on}">
+      <exit target="." />
+    </node>
+
+    <node id="free_look_off" state="{free_look_off}">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="show_view_car_no_back">
+    <entry target="." />
+
+    <parameter id="free_look_on" type="state" value="global.dummy_state" />
+    <parameter id="free_look_off" type="state" value="global.dummy_state" />
+
+    <behavior id="UIPageCarViewNoBack">
+      <transition id="free_look_on" target="free_look_on" />
+      <transition id="free_look_off" target="free_look_off" />
+      <transition id="back" />
+    </behavior>
+
+
+    <node id="free_look_on" state="{free_look_on}">
+      <exit target="." />
+    </node>
+
+    <node id="free_look_off" state="{free_look_off}">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="show_pre_race_road_trip_destination_results">
+    <behavior id="UIPagePreRaceRoadTripDestinationResults" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+
+
+    <node state="global.broadcast_event" event="ShowLoadingMessageNetworkSessionState" />
+    <node state="network.wait_for_local_console_participanting_in_race">
+      <exit id="taking_part" target="wait_for_server_preparing_for_event" />
+      <exit id="not_taking_part" target=".exit" />
+    </node>
+
+    <node id="wait_for_server_preparing_for_event" state="network_road_trip.wait_for_server_preparing_for_event" />
+  </state>
+
+  <state id="network_route_activation_private">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="cancel" />
+
+    <behavior id="UIPageOnlineEventOptions">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".cancel" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".cancel" />
+    </behavior>
+
+    <behavior id="NetworkDoesSessionHaveAtLeastXPlayers" num_players="2" skip_command_line="NetSessionEnableSinglePlayerFreeRoamEvents">
+      <transition id="No" target=".cancel" />
+    </behavior>
+  </state>
+
+  <state id="show_rivals_server_error">
+    <entry target="." />
+    <exit id="ok" />
+
+    <behavior id="UIPagePopupRivalsServerError" force_reload="true">
+      <transition id="ok" target=".ok" />
+    </behavior>
+  </state>
+
+  <state id="show_rivals_server_error_resolved">
+    <entry target="." />
+    <exit id="ok" />
+
+    <behavior id="UIPagePopupRivalsServerErrorResolved">
+      <transition id="ok" target=".ok" />
+    </behavior>
+  </state>
+
+  <private_state id="show_xbox_music_radio_unlock">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="go_to_audio_options" />
+
+    <behavior id="UIPageUnlockRadioStation">
+      <transition id="continue" target=".back" />
+      <transition id="go_to_audio_options" target=".go_to_audio_options" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_xbox_music_intro">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="go_to_audio_options" />
+
+    <behavior id="UIPagePopupXboxMusicIntro">
+      <transition id="back" target=".back" />
+      <transition id="go_to_audio_options" target=".go_to_audio_options" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_xbox_music_pre_trial_expired">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageXboxMusicPreTrialExpired">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_track_swap_prompt_popup">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageTrackSwapPromptPopup">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_horizon_story_locked_popup">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageHorizonStoryLockedPopup">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="transitiontags_screenblur">
+    <behavior id="TransitionTagsSetter" Tags="ScreenBlur" />
+  </state>
+
+  <state id="autovista">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="customize_back" />
+    <exit id="customize_front" />
+    <exit id="customize_license_plate" />
+    <exit id="customize_side" />
+    <exit id="customize_wheels" />
+    <exit id="drive_out" />
+    <exit id="photo_mode" />
+    <exit id="back" />
+    <exit id="customize_horn" />
+    <exit id="upgrade_car_preset" />
+    <exit id="paint_options" />
+
+    <behavior id="UIPageAutovistaUIScene" isBack="{IsEntry enterback}">
+      <transition id="customize_back" target=".customize_back" />
+      <transition id="customize_front" target=".customize_front" />
+      <transition id="customize_horn" target=".customize_horn" />
+      <transition id="customize_license_plate" target=".customize_license_plate" />
+      <transition id="customize_side" target=".customize_side" />
+      <transition id="customize_wheels" target=".customize_wheels" />
+      <transition id="drive_out" target=".drive_out" />
+      <transition id="paint_options" target=".paint_options" />
+      <transition id="photo_mode" target=".photo_mode" />
+      <transition id="upgrade_car_preset" target=".upgrade_car_preset" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_autovista_photo_mode">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageAutovistaPhotoMode">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_campaign_event_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="default" />
+    <exit id="blueprint" />
+    <exit id="community" />
+    <exit id="champions_series" />
+    <exit id="season" />
+    <exit id="change_car" />
+    <exit id="exit" />
+
+    <behavior id="UIPageCampaignEventSelect" isBack="{IsEntry enterback}">
+      <transition id="default" target=".default" />
+      <transition id="blueprint" target=".blueprint" />
+      <transition id="community" target=".community" />
+      <transition id="champions_series" target=".champions_series" />
+      <transition id="season" target=".season" />
+      <transition id="change_car" target=".change_car" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_campaign_blueprint_select_event_sign_up">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="exit" />
+    <exit id="default_setup_selected" />
+    <exit id="blueprint_setup_selected" />
+    <exit id="community_setup_selected" />
+    <exit id="local_player_setup_selected" />
+    <exit id="view_eligible_cars" />
+    <exit id="champions_series_setup_selected" />
+    <exit id="seasonal_event_setup_selected" />
+
+    <behavior id="UIPageCampaignBlueprintSelectEventSignUp" isBack="{IsEntry enterback}">
+      <transition id="default_setup_selected" target=".default_setup_selected" />
+      <transition id="blueprint_setup_selected" target=".blueprint_setup_selected" />
+      <transition id="community_setup_selected" target=".community_setup_selected" />
+      <transition id="local_player_setup_selected" target=".local_player_setup_selected" />
+      <transition id="champions_series_setup_selected" target=".champions_series_setup_selected" />
+      <transition id="seasonal_event_setup_selected" target=".seasonal_event_setup_selected" />
+      <transition id="view_eligible_cars" target=".view_eligible_cars" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_campaign_blueprint_select_pause_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="exit" />
+    <exit id="default_setup_selected" />
+    <exit id="blueprint_setup_selected" />
+    <exit id="community_setup_selected" />
+    <exit id="local_player_setup_selected" />
+    <exit id="view_eligible_cars" />
+    <exit id="champions_series_setup_selected" />
+    <exit id="seasonal_event_setup_selected" />
+
+    <behavior id="UIPageCampaignBlueprintSelectPauseMenu" isBack="{IsEntry enterback}">
+      <transition id="default_setup_selected" target=".default_setup_selected" />
+      <transition id="blueprint_setup_selected" target=".blueprint_setup_selected" />
+      <transition id="community_setup_selected" target=".community_setup_selected" />
+      <transition id="local_player_setup_selected" target=".local_player_setup_selected" />
+      <transition id="champions_series_setup_selected" target=".champions_series_setup_selected" />
+      <transition id="seasonal_event_setup_selected" target=".seasonal_event_setup_selected" />
+      <transition id="view_eligible_cars" target=".view_eligible_cars" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_campaign_blueprint_select_my_events">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageCampaignBlueprintSelectMyEvents">
+      <transition id="default_setup_selected" target=".continue" />
+      <transition id="blueprint_setup_selected" target=".continue" />
+      <transition id="community_setup_selected" target=".continue" />
+      <transition id="local_player_setup_selected" target=".continue" />
+      <transition id="champions_series_setup_selected" target=".continue" />
+      <transition id="seasonal_event_setup_selected" target=".continue" />
+      <transition id="view_eligible_cars" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_campaign_blueprint_root">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="custom_route_select" />
+    <exit id="slot_select" />
+    <exit id="car_restrictions" />
+    <exit id="confirm" />
+    <exit id="exit" />
+
+    <behavior id="UIPageCampaignSetupRoot" isBack="{IsEntry enterback}">
+      <transition id="custom_route_select" target=".custom_route_select" />
+      <transition id="slot_select" target=".slot_select" />
+      <transition id="car_restrictions" target=".car_restrictions" />
+      <transition id="confirm" target=".confirm" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_adventure_settings_standalone_popup">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="confirm" />
+    <exit id="back" />
+
+    <behavior id="UIPageOnlineAdventureSettings" isBack="{IsEntry enterback}">
+      <transition id="confirm" target=".confirm" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_private_adventure_setup_root">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="custom_route_select" />
+    <exit id="slot_select" />
+    <exit id="car_restrictions" />
+    <exit id="confirm" />
+    <exit id="exit" />
+
+    <behavior id="UIPagePrivateAdventureSetupRoot" isBack="{IsEntry enterback}">
+      <transition id="custom_route_select" target=".custom_route_select" />
+      <transition id="slot_select" target=".slot_select" />
+      <transition id="car_restrictions" target=".car_restrictions" />
+      <transition id="confirm" target=".confirm" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_blueprint_preset_car_restrictions">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+    <exit id="view_cars" />
+    <exit id="advanced" />
+    <exit id="class_select" />
+    <exit id="exit" />
+
+    <behavior id="UIPageCarRestrictionsSelect" isBack="{IsEntry enterback}">
+      <transition id="advanced" target=".advanced" />
+      <transition id="class_select" target=".class_select" />
+      <transition id="continue" target=".continue" />
+      <transition id="view_cars" target=".view_cars" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_blueprint_preset_car_class_restrictions">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+    <exit id="view_cars" />
+    <exit id="exit" />
+
+    <behavior id="UIPageCarClassRestrictionsSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="view_cars" target=".view_cars" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_blueprint_advanced_car_restrictions">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="continue" />
+    <exit id="exit" />
+
+    <behavior id="UIPageCarSelectBlueprintAdvanced">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_car_horn_select">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageCarHornSelect">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_bucketlist_blueprint_type_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="speed_camera" />
+    <exit id="skill_score" />
+    <exit id="waypoint" />
+    <exit id="danger_sign" />
+    <exit id="skill_drive" />
+    <exit id="skill_mastery" />
+    <exit id="drift_zone" />
+    <exit id="damage_control" />
+
+    <behavior id="UIPageBucketListBlueprintTypeSelect" isBack="{IsEntry enterback}">
+      <transition id="speed_camera" target=".speed_camera" />
+      <transition id="skill_score" target=".skill_score" />
+      <transition id="waypoint" target=".waypoint" />
+      <transition id="danger_sign" target=".danger_sign" />
+      <transition id="skill_drive" target=".skill_drive" />
+      <transition id="skill_mastery" target=".skill_mastery" />
+      <transition id="drift_zone" target=".drift_zone" />
+      <transition id="damage_control" target=".damage_control" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_player_name_select">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="confirm" />
+
+    <behavior id="UIPagePlayerNameSelect">
+      <transition id="confirm" target=".confirm" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_license_plate_customisation">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageLicensePlateCustomisation">
+      <transition id="continue" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_bucketlist_blueprint_map">
+    <entry id="enter" target="_postpone_map_animations_not_of_type" />
+    <entry id="enterback" target="_postpone_map_animations_not_of_type#1" />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <node id="_postpone_map_animations_not_of_type" state="postpone_map_animations_not_of_type" type="Any" />
+    <node state="track_swap.switch_on_active_track">
+      <exit id="other" target="_show_bucketlist_blueprint_map_scene.enter" />
+      <exit id="default" target="_show_bucketlist_blueprint_map_scene.enter" />
+      <exit id="expansion_one" target="_show_bucketlist_blueprint_map_scene.enter" />
+      <exit id="expansion_two" target="_show_bucketlist_blueprint_map_scene.enter" />
+    </node>
+
+    <node id="_show_bucketlist_blueprint_map_scene" state="show_bucketlist_blueprint_map_scene">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="back" target="_requeue_postponed_map_animations" />
+      <exit id="continue" target="_requeue_postponed_map_animations#1" />
+    </node>
+
+    <node id="_requeue_postponed_map_animations" state="requeue_postponed_map_animations">
+      <exit target=".back" />
+    </node>
+
+    <node id="_requeue_postponed_map_animations#1" state="requeue_postponed_map_animations">
+      <exit target=".continue" />
+    </node>
+
+    <node id="_postpone_map_animations_not_of_type#1" state="postpone_map_animations_not_of_type" type="Any" />
+    <node state="track_swap.switch_on_active_track">
+      <exit id="other" target="_show_bucketlist_blueprint_map_scene.enterback" />
+      <exit id="default" target="_requeue_postponed_map_animations" />
+      <exit id="expansion_one" target="_requeue_postponed_map_animations" />
+      <exit id="expansion_two" target="_requeue_postponed_map_animations" />
+    </node>
+  </state>
+
+  <private_state id="show_bucketlist_blueprint_map_scene">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageBucketlistBlueprintMap" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_bucketlist_creation_hud_and_continue">
+    <behavior id="UIPageBucketListChallengeCreationHud" />
+  </state>
+
+  <state id="show_bucketlist_blueprint_settings">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageBucketListSettings" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_bucketlist_blueprint_settings_confirm">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="retry" />
+    <exit id="show_config" />
+    <exit id="continue" />
+
+    <behavior id="UIPageBucketListBlueprintShareOptions" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="retry" target=".retry" />
+      <transition id="show_config" target=".show_config" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_bucketlist_blueprint_carousel">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="play_challenge" />
+    <exit id="create_flow" />
+    <exit id="back" />
+
+    <behavior id="UIPageBucketListBlueprintCarousel" isBack="{IsEntry enterback}">
+      <transition id="play_challenge" target=".play_challenge" />
+      <transition id="create_flow" target=".create_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_bucketlist_blueprint_ugc_browser">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="play_solo" />
+    <exit id="back" />
+    <exit id="play_coop" />
+
+    <behavior id="UIPageBucketListBrowser" isBack="{IsEntry enterback}">
+      <transition id="play_challenge" target="_switch_on_module_method_bool" />
+      <transition id="create_flow" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+
+
+    <node id="_switch_on_module_method_bool" state="global.switch_on_module_method_bool" module_id="BucketListModule" method="IsSinglePlayerChallenge">
+      <exit id="true" target=".play_solo" />
+      <exit id="false" target=".play_coop" />
+    </node>
+  </state>
+
+  <state id="show_bucketlist_blueprint_super7">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="play_challenge" />
+    <exit id="back" />
+    <exit id="begin_high_stakes" />
+    <exit id="exit_to_freeroam" />
+
+    <behavior id="UIPageBucketListSuper7" isBack="{IsEntry enterback}">
+      <transition id="begin_high_stakes" target=".begin_high_stakes" />
+      <transition id="exit_to_freeroam" target=".exit_to_freeroam" />
+      <transition id="play_challenge" target=".play_challenge" />
+      <transition id="create_flow" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_blueprint_view_car_restrictions">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="exit" />
+
+    <behavior id="UIPageCarSelectBlueprintView">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <private_state id="show_placeholder_text_scene">
+    <parameter id="text" type="string" value="" />
+    <parameter id="wait_for_button_press" type="bool" value="false" />
+
+    <node state="global.add_sticky" name="PlaceholderTextSceneText" type="string" data="{text}" />
+    <node state="show_placeholder_text_scene_and_continue" />
+    <node state="global.check_bool" argument="{wait_for_button_press}">
+      <exit id="true" target="wait_for_ok_press" />
+      <exit id="false" target=".exit" />
+    </node>
+
+    <node id="wait_for_ok_press" state="global.wait_for_ok_button" />
+  </private_state>
+
+  <private_state id="show_placeholder_text_scene_and_continue">
+    <behavior id="UIPagePlaceholderTextScene" force_reload="true" />
+  </private_state>
+
+  <state id="show_bucketlist_blueprint_music_select">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageBucketListBlueprintMusicSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target="enable_mixer_snapshot_#1" />
+      <transition id="back" target="enable_mixer_snapshot_#2" />
+    </behavior>
+
+    <behavior id="WaitForEvent" event="PlayTrackPreview">
+      <transition id="onReady" target="disable_mixer_snapshot" />
+    </behavior>
+
+
+    <node id="enable_mixer_snapshot_#1" state="audio.enable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_in=0.2,Fade_out=0.2">
+      <exit target=".continue" />
+    </node>
+
+    <node id="enable_mixer_snapshot_#2" state="audio.enable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_in=0.2,Fade_out=0.2">
+      <exit target=".back" />
+    </node>
+
+    <node id="disable_mixer_snapshot" state="audio.disable_mixer_snapshot" snapshot="FLOW_Paused" paramList="Fade_in=0.2,Fade_out=0.2">
+      <exit target="." />
+    </node>
+  </state>
+
+  <private_state id="show_radio_station_unlock">
+    <exit id="continue" />
+
+    <behavior id="PauseGame" pause="true" unpause="true" />
+    <behavior id="UIPageUnlockRadioStation">
+      <transition id="continue" target="clear_audio" />
+      <transition id="go_to_audio_options" target="clear_audio" />
+    </behavior>
+
+
+    <node id="set_audio" state="global.set_radio_mode_station_unlock_screen" />
+    <node state="global.set_radio_play_state_on" />
+    <node state="audio.enable_mixer_snapshot" snapshot="FLOW_RadioUnlock" paramList="Fade_in=0.2,Fade_out=0">
+      <exit target="." />
+    </node>
+
+    <node id="clear_audio" state="audio.disable_mixer_snapshot" snapshot="FLOW_RadioUnlock" paramList="Fade_in=0,Fade_out=0.2" />
+    <node state="global.set_radio_mode_free_roam" />
+    <node state="show_hud_and_continue">
+      <exit target=".continue" />
+    </node>
+  </private_state>
+
+  <private_state id="show_rate_game_popup">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePopupRateGame">
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_bucketlist_blueprint_popup_upload">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPagePopupBucketListBlueprintUpload" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_bucketlist_blueprint_popup_attempt_challenge">
+    <entry target="." />
+    <exit id="yes" />
+    <exit id="no" />
+
+    <behavior id="UIPagePopupBucketListBlueprintAttemptChallenge" isBack="{IsEntry enterback}">
+      <transition id="yes" target=".yes" />
+      <transition id="no" target=".no" />
+    </behavior>
+  </state>
+
+  <state id="show_pre_race_encounter_and_continue">
+    <behavior id="UIPagePreRaceEncounter" />
+  </state>
+
+  <state id="show_player_house_intro_and_continue">
+    <behavior id="UIPagePlayerHouseIntro" />
+  </state>
+
+  <state id="show_bucket_list_blueprint_skill_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageBucketListBlueprintSkillSelect" isBack="{IsEntry enterback}">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_pre_race_bucket_list_info_and_continue">
+    <parameter id="can_skip" type="bool" value="false" />
+
+    <behavior id="UIPagePreRaceBucketListInfo" can_skip="{can_skip}" />
+  </state>
+
+  <state id="show_pre_race_bucket_list_description">
+    <parameter id="can_skip" type="bool" value="false" />
+
+    <behavior id="UIPagePreRaceBucketListDescription" can_skip="{can_skip}" />
+  </state>
+
+  <state id="show_pre_race_event_info_and_continue">
+    <behavior id="UIPagePreRaceEventInfo" />
+  </state>
+
+  <state id="show_auction_messages">
+    <entry target="." />
+    <exit id="auction" />
+    <exit id="back" />
+
+    <behavior id="SetRichPresenceWrapper" event="RP_AUCTION_HOUSE" />
+    <behavior id="UIPageMessageCenterAuctionHouse">
+      <transition id="rivals_monthly_select" target=".back" />
+      <transition id="rivals_event_select" target=".back" />
+      <transition id="marketplace_pack_select" target=".back" />
+      <transition id="tombola" target=".back" />
+      <transition id="super_tombola" target=".back" />
+      <transition id="auction" target=".auction" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_auction_listings_screen">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="view_car" />
+    <exit id="auction_messages" />
+
+    <behavior id="SetRichPresenceWrapper" event="RP_AUCTION_HOUSE" />
+    <behavior id="UIPageAuctionListings" isBack="{IsEntry enterback}">
+      <transition id="view_car" target=".view_car" />
+      <transition id="messages" target=".auction_messages" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_view_auction_screen">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="messages" />
+
+    <behavior id="SetRichPresenceWrapper" event="RP_AUCTION_HOUSE" />
+    <behavior id="UIPageAuctionHouseViewCar" isBack="{IsEntry enterback}">
+      <transition id="messages" target=".messages" />
+      <transition id="free_look_on" target="free_look_on" />
+      <transition id="free_look_off" target="free_look_off" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+
+    <node id="free_look_on" state="garage.free_orbit_on">
+      <exit target="." />
+    </node>
+
+    <node id="free_look_off" state="garage.free_orbit_off">
+      <exit target="." />
+    </node>
+  </state>
+
+  <state id="transitiontags_clear">
+    <behavior id="TransitionTagsSetter" />
+  </state>
+
+  <state id="transitiontags_blueprint">
+    <behavior id="TransitionTagsSetter" Tags="ScreenBlur,Blueprint,NetworkCountdown" />
+  </state>
+
+  <state id="show_video_pc_options">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="apply_settings_and_show_option" />
+    <exit id="apply_settings_and_go_back" />
+    <exit id="accessibility" />
+
+    <behavior id="UIPagePCVideoOptions" isBack="{IsEntry enterback}">
+      <transition id="apply_settings_and_go_back" target=".apply_settings_and_go_back" />
+      <transition id="apply_settings_and_show_option" target=".apply_settings_and_show_option" />
+      <transition id="enter_bench_mark_mode" target="reboot_for_benchmarkmode" />
+      <transition id="reboot" target="reboot_for_setting_change" />
+      <transition id="accessibility" target=".accessibility" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+
+
+    <node id="reboot_for_benchmarkmode" state="global.reboot" args="benchmarkmode=1">
+      <noexit />
+    </node>
+
+    <node id="reboot_for_setting_change" state="global.reboot">
+      <noexit />
+    </node>
+  </state>
+
+  <state id="show_input_options">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="advanced_controller_options" />
+
+    <behavior id="UIPageInputOptions">
+      <transition id="advanced_controller_options" target=".advanced_controller_options" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_forza_events">
+    <entry target="_show_forza_events_overview.enter" />
+
+    <node id="_show_forza_events_overview" state="show_forza_events_overview">
+      <entry id="enter" />
+      <entry id="enter_back" />
+      <exit id="back" target=".exit" />
+      <exit id="event_shop" target="_show_forza_events_shop" />
+      <exit id="event_weekly" target="_show_forza_events_weekly" />
+    </node>
+
+    <node id="_show_forza_events_shop" state="show_forza_events_shop">
+      <exit target="_show_forza_events_overview.enter_back" />
+    </node>
+
+    <node id="_show_forza_events_weekly" state="show_forza_events_weekly">
+      <exit target="_show_forza_events_overview.enter_back" />
+    </node>
+  </state>
+
+  <private_state id="show_forza_events_overview">
+    <entry id="enter" target="." />
+    <entry id="enter_back" target="." />
+    <exit id="back" />
+    <exit id="event_shop" />
+    <exit id="event_weekly" />
+
+    <behavior id="UIPageForzaEventsOverview" isBack="{IsEntry enter_back}">
+      <transition id="event_shop" target=".event_shop" />
+      <transition id="event_weekly" target=".event_weekly" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_forza_events_shop_scene">
+    <entry target="." />
+    <exit id="refresh" />
+    <exit id="back" />
+
+    <behavior id="UIPageForzaEventsShop">
+      <transition id="refresh" target=".refresh" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_forza_events_shop">
+    <node id="_show_forza_events_shop_scene" state="show_forza_events_shop_scene">
+      <exit id="refresh" target="_show_empty_scene_and_continue" />
+      <exit id="back" target=".exit" />
+    </node>
+
+    <node id="_show_empty_scene_and_continue" state="show_empty_scene_and_continue">
+      <exit target="_show_forza_events_shop_scene" />
+    </node>
+  </state>
+
+  <private_state id="show_forza_events_weekly">
+    <entry target="." />
+
+    <behavior id="UIPageForzaEventsWeekly">
+      <transition id="back" />
+    </behavior>
+  </private_state>
+
+  <state id="select_upgrade_type_autovista">
+    <entry id="enter" target="." />
+    <entry id="enter_back" target="." />
+    <exit id="select_aspiration_upgrade" />
+    <exit id="select_upgrade_wheel_category" />
+    <exit id="select_upgrade_part" />
+    <exit id="back" />
+    <exit id="select_wheel_style" />
+    <exit id="tune_menu" />
+    <exit id="exit_upgrades_flow" />
+    <exit id="select_environment_for_test_drive" />
+
+    <behavior id="UIPageSelectUpgradeTypeAutovista" isBack="{IsEntry enter_back}">
+      <transition id="select_environment_for_test_drive" target=".select_environment_for_test_drive" />
+      <transition id="tune_menu" target=".tune_menu" />
+      <transition id="select_wheel_style" target=".select_wheel_style" />
+      <transition id="select_upgrade_wheel_category" target=".select_upgrade_wheel_category" />
+      <transition id="select_aspiration_upgrade" target=".select_aspiration_upgrade" />
+      <transition id="select_upgrade_part" target=".select_upgrade_part" />
+      <transition id="exit_upgrades_flow" target=".exit_upgrades_flow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_team_championship_standings">
+    <behavior id="UIPageTeamChampionshipStandings" />
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" />
+    </behavior>
+
+
+    <node state="global.wait_for_time" time="10" />
+  </state>
+
+  <state id="car_select_loyalty_rewards">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPageCarSelectLoyaltyRewards">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_empty_screen_with_continue">
+    <entry target="." />
+
+    <behavior id="UIPageEmptySceneWithContinue">
+      <transition id="continue" />
+    </behavior>
+  </state>
+
+  <state id="show_welcome_to_online_and_continue">
+    <behavior id="UIPageWelcomeToOnline" />
+  </state>
+
+  <private_state id="transitiontags_networkcountdown">
+    <behavior id="TransitionTagsSetter" Tags="NetworkCountdown" />
+  </private_state>
+
+  <state id="transitiontags_screenblur_and_networkcountdown">
+    <behavior id="TransitionTagsSetter" Tags="ScreenBlur,NetworkCountdown" />
+  </state>
+
+  <state id="show_garage_full">
+    <entry target="." />
+    <exit id="ok" />
+
+    <behavior id="UIPagePopupGarageFull">
+      <transition id="ok" target=".ok" />
+    </behavior>
+  </state>
+
+  <state id="show_benchmark_results">
+    <entry target="." />
+    <exit id="restart" />
+    <exit id="options" />
+
+    <behavior id="UIPageBenchmarkResults">
+      <transition id="reboot" target="reboot" />
+      <transition id="restart" target=".restart" />
+      <transition id="options" target=".options" />
+    </behavior>
+
+
+    <node id="reboot" state="global.reboot">
+      <noexit />
+    </node>
+  </state>
+
+  <state id="show_quick_chat_select">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageQuickChatContextSelect">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_test_route_popup">
+    <entry target="." />
+    <exit id="test" />
+    <exit id="edit" />
+    <exit id="restart" />
+    <exit id="quit" />
+
+    <parameter id="entry_from_editing" type="bool" value="false" />
+
+    <behavior id="UIPageRouteBlueprintTestRoutePopup" entry_from_editing="{entry_from_editing}">
+      <transition id="test" target=".test" />
+      <transition id="edit" target=".edit" />
+      <transition id="restart" target=".restart" />
+      <transition id="quit" target=".quit" />
+    </behavior>
+  </state>
+
+  <state id="show_save_route_popup">
+    <entry target="." />
+    <exit id="save" />
+    <exit id="retest" />
+    <exit id="edit" />
+    <exit id="restart" />
+    <exit id="quit" />
+
+    <behavior id="UIPageRouteBlueprintSaveRoutePopup">
+      <transition id="save" target=".save" />
+      <transition id="retest" target=".retest" />
+      <transition id="edit" target=".edit" />
+      <transition id="restart" target=".restart" />
+      <transition id="quit" target=".quit" />
+    </behavior>
+  </state>
+
+  <state id="show_route_blueprint_post_race_menu">
+    <entry target="." />
+    <exit id="create_event" />
+    <exit id="quit" />
+
+    <behavior id="UIPageRouteBlueprintPostRaceMenu">
+      <transition id="create_event" target=".create_event" />
+      <transition id="quit" target=".quit" />
+    </behavior>
+  </state>
+
+  <state id="show_route_blueprint_checkpoint_editor">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="next_checkpoint" />
+    <exit id="resume_recording" />
+
+    <behavior id="UIPageRouteBlueprintCheckpointEditor">
+      <transition id="next_checkpoint" target=".next_checkpoint" />
+      <transition id="resume_recording" target=".resume_recording" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_route_blueprint_hud_and_continue">
+    <behavior id="UIPageRouteBlueprintHud" />
+  </state>
+
+  <state id="show_challenge_creation_hud_and_continue">
+    <behavior id="UIPageBucketListChallengeCreationHud" />
+  </state>
+
+  <state id="show_announcement_and_continue">
+    <behavior id="UIPageInGameAnnouncement" />
+  </state>
+
+  <state id="show_eliminator_announcement_with_buttons">
+    <entry target="." />
+    <exit id="exit_primary" />
+    <exit id="exit_secondary" />
+    <exit id="exit_tertiary" />
+
+    <parameter id="primary_description" type="string" value="" />
+    <parameter id="secondary_description" type="string" value="" />
+    <parameter id="tertiary_description" type="string" value="" />
+
+    <behavior id="UIPageEliminatorAnnouncement" primary_description="{primary_description}" secondary_description="{secondary_description}" tertiary_description="{tertiary_description}">
+      <transition id="on_primary_button" target=".exit_primary" />
+      <transition id="on_secondary_button" target=".exit_secondary" />
+      <transition id="on_tertiary_button" target=".exit_tertiary" />
+    </behavior>
+  </state>
+
+  <state id="show_route_save_popup">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPagePopupLoadSaveRoute">
+      <transition id="back" target=".back" />
+      <transition id="continue" target=".continue" />
+      <transition id="create_new_route" target=".continue" />
+    </behavior>
+  </state>
+
+  <state id="show_route_load_popup">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="create_new_route" />
+    <exit id="back" />
+
+    <behavior id="UIPagePopupLoadSaveRoute">
+      <transition id="back" target=".back" />
+      <transition id="continue" target=".continue" />
+      <transition id="create_new_route" target=".create_new_route" />
+    </behavior>
+  </state>
+
+  <state id="show_character_customisation">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageCharacterCustomisation">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_character_select_ie">
+    <exit id="back" />
+
+    <behavior id="ClearStickyWrapper" name="ShowIECharacterCustomisation" />
+
+    <node state="global.add_sticky" name="ShowIECharacterCustomisation" type="bool" data="true" />
+    <node state="show_character_customisation">
+      <exit id="back" target="_show_empty_scene_and_continue" />
+    </node>
+
+    <node id="_show_empty_scene_and_continue" state="show_empty_scene_and_continue">
+      <exit target=".back" />
+    </node>
+  </state>
+
+  <state id="show_player_house_purchase">
+    <entry target="." />
+    <exit id="purchased" />
+    <exit id="back" />
+
+    <behavior id="UIPagePlayerHousePurchase">
+      <transition id="purchased" target=".purchased" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_player_business_purchase">
+    <entry target="." />
+    <exit id="purchased" />
+    <exit id="back" />
+
+    <behavior id="UIPagePlayerBusinessPurchase">
+      <transition id="purchased" target=".purchased" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_player_house_upgrade_details">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePlayerHouseUpgradeDetails">
+      <transition id="purchased" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="prepare_pause_menu_for_show">
+    <node state="global.add_sticky" name="PreventPlayIntro" type="bool" data="true">
+      <exit target="_show_pause_menu_tiled.enter" />
+    </node>
+
+    <node id="_show_pause_menu_tiled" state="show_pause_menu_tiled" wait_for_enter="false">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <entry id="enter_mie_intro" />
+      <entry id="enter_network_diagnostics" />
+      <exit id="back" target=".exit" />
+      <exit id="online_player_list" target="." />
+      <exit id="online_party_list" target="." />
+      <exit id="forza_events" target="." />
+      <exit id="treasure_hunt" target="." />
+      <exit id="brick_challenges" target="." />
+      <exit id="map" target="." />
+      <exit id="photo_mode" target="." />
+      <exit id="drone_mode" target="." />
+      <exit id="my_profile" target="." />
+      <exit id="return_to_game" target="." />
+      <exit id="online_public_roadtrip" target="." />
+      <exit id="online_public_custom_roadtrip" target="." />
+      <exit id="online_public_freeroam" target="." />
+      <exit id="online_private_roadtrip" target="." />
+      <exit id="online_settings_menu" target="." />
+      <exit id="start_ugc" target="." />
+      <exit id="message_center" target="." />
+      <exit id="buy_cars" target="." />
+      <exit id="my_cars" target="." />
+      <exit id="tune_car" target="." />
+      <exit id="auction_alerts" target="." />
+      <exit id="barn_finds" target="." />
+      <exit id="club_leaderboard" target="." />
+      <exit id="photos" target="." />
+      <exit id="blueprints" target="." />
+      <exit id="challenges" target="." />
+      <exit id="season_planner" target="." />
+      <exit id="tombola" target="." />
+      <exit id="super_tombola" target="." />
+      <exit id="car_mastery" target="." />
+      <exit id="extras_list" target="." />
+      <exit id="quit_event" target="." />
+      <exit id="restart_event" target="." />
+      <exit id="return_to_single_player" target="." />
+      <exit id="return_to_single_player_from_diagnostics" target="." />
+      <exit id="photo_collection" target="." />
+      <exit id="stats" target="." />
+      <exit id="expansion_packs" target="." />
+      <exit id="car_packs" target="." />
+      <exit id="festival_rivals" target="." />
+      <exit id="my_rivals" target="." />
+      <exit id="monthly_rivals" target="." />
+      <exit id="street_race_rivals" target="." />
+      <exit id="showcase_rivals" target="." />
+      <exit id="show_mie" target="." />
+      <exit id="bucket_list_blueprint" target="." />
+      <exit id="mountain_bucketlist" target="." />
+      <exit id="super7" target="." />
+      <exit id="super7_highstakes" target="." />
+      <exit id="my_horizon_life" target="." />
+      <exit id="series_rewards" target="." />
+      <exit id="grandmaster_players" target="." />
+      <exit id="grandmaster_teams" target="." />
+      <exit id="quick_chat_select" target="." />
+      <exit id="festival_pass" target="." />
+      <exit id="star_card" target="." />
+      <exit id="car_collection" target="." />
+      <exit id="online_eliminator" target="." />
+      <exit id="launch_content_upsell" target="." />
+      <exit id="create_community_challenge" target="." />
+      <exit id="browse_community_challenges" target="." />
+      <exit id="rare_car_dealership" target="." />
+    </node>
+  </state>
+
+  <state id="show_return_to_game">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="current_season" />
+    <exit id="star_card" />
+    <exit id="my_horizon_life" />
+    <exit id="forzathon" />
+    <exit id="series_rewards" />
+    <exit id="patch_notes" />
+    <exit id="business_earnings" />
+    <exit id="stats" />
+    <exit id="car_packs" />
+    <exit id="extras" />
+    <exit id="featured_car" />
+    <exit id="coldboot_drive" />
+    <exit id="launch_content_upsell" />
+
+    <behavior id="UIPageReturnToGame" isBack="{IsEntry enterback}">
+      <transition id="current_season" target=".current_season" />
+      <transition id="star_card" target=".star_card" />
+      <transition id="forzathon" target=".forzathon" />
+      <transition id="series_rewards" target=".series_rewards" />
+      <transition id="patch_notes" target=".patch_notes" />
+      <transition id="business_earnings" target=".business_earnings" />
+      <transition id="car_packs" target=".car_packs" />
+      <transition id="extras" target=".extras" />
+      <transition id="autoshow_featured_car" target=".featured_car" />
+      <transition id="coldboot_drive" target=".coldboot_drive" />
+      <transition id="launch_content_upsell" target=".launch_content_upsell" />
+      <transition id="stats" target=".stats" />
+      <transition id="my_horizon_life" target=".my_horizon_life" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="star_card_flow">
+    <exit id="back" />
+
+    <behavior id="ClearStickyWrapper" name="StarCardInit" />
+
+    <node state="global.module_method_call" module_id="StarCardModule" method="SetCategoriesSticky">
+      <exit target="show_star_card_menu.enter" />
+    </node>
+
+    <node id="show_star_card_menu" state="show_star_card_menu">
+      <entry id="enter" />
+      <entry id="enterback" />
+      <exit id="challenges" target="show_star_card_challenges" />
+      <exit id="back" target=".back" />
+    </node>
+
+    <node id="show_star_card_challenges" state="show_star_card_challenges_menu">
+      <exit id="back" target="show_star_card_menu.enterback" />
+    </node>
+  </state>
+
+  <private_state id="show_season_sell_sheet_current">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageCurrentSeasonSellSheet" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_season_sell_sheet_next">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageNextSeasonSellSheet" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_super7_scene">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="play_challenge" />
+    <exit id="exit_to_freeroam" />
+    <exit id="show_rewards_pool" />
+
+    <behavior id="UIPageBucketListSuper7" isBack="{IsEntry enterback}">
+      <transition id="begin_high_stakes" target="_show_super7_highstakes_scene" />
+      <transition id="exit_to_freeroam" target=".exit_to_freeroam" />
+      <transition id="play_challenge" target=".play_challenge" />
+      <transition id="create_flow" target="_assert" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+
+    <node id="_show_super7_highstakes_scene" state="show_super7_highstakes_scene">
+      <exit id="play_challenge" target=".play_challenge" />
+      <exit id="back" target=".back" />
+      <exit id="exit_to_freeroam" target=".exit_to_freeroam" />
+      <exit id="show_reward_pool" target=".show_rewards_pool" />
+    </node>
+
+    <node id="_assert" state="global.assert" assert_message="Tried to activated invalid transitions">
+      <exit target=".back" />
+    </node>
+  </state>
+
+  <state id="show_super7_highstakes_scene">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="play_challenge" />
+    <exit id="exit_to_freeroam" />
+    <exit id="show_reward_pool" />
+
+    <behavior id="UIPageBucketListSuper7HighStakes" isBack="{IsEntry enterback}">
+      <transition id="show_reward_pool" target=".show_reward_pool" />
+      <transition id="begin_high_stakes" target="_assert" />
+      <transition id="exit_to_freeroam" target=".exit_to_freeroam" />
+      <transition id="play_challenge" target=".play_challenge" />
+      <transition id="create_flow" target="_assert" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+
+    <node id="_assert" state="global.assert" assert_message="Tried to activated invalid transitions">
+      <exit target=".back" />
+    </node>
+  </state>
+
+  <state id="show_super7_highstakes_reward_pool_scene">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageHighStakesRewardPool">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_my_horizon_life_scene">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="view_objectives" />
+    <exit id="show_map" />
+
+    <parameter id="map_transition_allowed" type="bool" value="false" />
+
+    <behavior id="UIPageMyHorizonLife" force_reload="true" map_transition_allowed="{map_transition_allowed}">
+      <transition id="view_objectives" target=".view_objectives" />
+      <transition id="show_map" target=".show_map" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_patch_notes">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPagePatchSellSheet" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_thread_sell_sheet">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+
+    <!--Thread bucket id name is provided from the ReturnToGameModule-->
+    <behavior id="UIPageThreadSellSheet" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_team_adventure_sell_sheet">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageTeamAdventureSellSheet" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_team_community_alert_sell_sheet">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+
+    <!--Thread bucket id name is provided from the ReturnToGameModule-->
+    <behavior id="UIPageCommunityAlertSellSheet" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_series_rewards">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="claim_rewards" />
+    <exit id="back" />
+
+    <behavior id="UIPageSeriesRewards">
+      <transition id="claim_rewards" target=".claim_rewards" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_claim_series_rewards">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageSeriesRewardsClaims">
+      <transition id="claim_rewards" target=".back" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_post_race_league_progress">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPagePostRaceLeagueProgress">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="current_season_sellsheet_flow">
+    <node state="show_season_sell_sheet_current">
+      <exit id="continue" target="is_scheduled_season_transition" />
+      <exit id="back" target="_show_empty_scene_and_continue" />
+    </node>
+
+    <node id="is_scheduled_season_transition" state="global.has_sticky" name="IsScheduledSeasonTransition">
+      <exit id="true" target="_component_method_call" />
+      <exit id="false" target="is_return_to_game_alert" />
+    </node>
+
+    <node id="_component_method_call" state="global.component_method_call" component_id="season_events_map_slam" method="QueueAnimation" entity_id="global/season_swap_countdown" full_id="true" />
+    <node id="postpone_map_animations" state="postpone_map_animations_not_of_type" type="SeasonalReveal" />
+    <node state="set_map_filters" filters="SeasonEvents,SeasonPRStunts,SatNavRoutes" />
+    <node id="_map_wrapper_in_ui_flow" state="pause.map_wrapper_in_ui_flow">
+      <exit id="back" target="_show_empty_scene_and_continue" />
+      <exit id="campaign_screen" target="campaign_screen_from_map" />
+    </node>
+
+    <node id="_show_empty_scene_and_continue" state="show_empty_scene_and_continue" />
+    <node state="requeue_postponed_map_animations" />
+    <node state="clear_map_filters">
+      <exit target=".exit" />
+    </node>
+
+    <node id="campaign_screen_from_map" state="campaign_screen_from_map">
+      <exit id="to_my_horizon_life" target="_my_horizon_life_flow" />
+      <exit id="to_brick_challenges" target="brick_challenges_from_map" />
+    </node>
+
+    <node id="_my_horizon_life_flow" state="horizon_life.my_horizon_life_flow" map_transition_allowed="true">
+      <exit id="back" target="_map_wrapper_in_ui_flow" />
+      <exit id="show_map" target="_map_wrapper_in_ui_flow" />
+    </node>
+
+    <node id="brick_challenges_from_map" state="show_brick_challenge_flow">
+      <exit id="back" target="_map_wrapper_in_ui_flow" />
+    </node>
+
+    <node id="is_return_to_game_alert" state="global.has_sticky" name="IsReturnToGameAlert">
+      <exit id="true" target="_component_method_call" />
+      <exit id="false" target="postpone_map_animations" />
+    </node>
+  </state>
+
+  <state id="show_initial_drive_season_transition_and_continue">
+    <behavior id="UIPageInitialDriveSeasonTransition" />
+  </state>
+
+  <private_state id="show_initial_drive_season_transition_FMV">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="skipped" />
+
+    <behavior id="UIPageInitialDriveSeasonTransitionFMV" force_reload="true">
+      <transition id="continue" target=".continue" />
+      <transition id="skip" target=".skipped" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_initial_drive_season_transition_FMV_and_continue">
+    <entry target=".continue" />
+    <exit id="continue" />
+
+    <behavior id="UIPageInitialDriveSeasonTransitionFMV" force_reload="false" />
+  </private_state>
+
+  <state id="show_splash_e3">
+    <entry target="." />
+    <exit id="pressed_start" />
+
+    <behavior id="UIPageSplashE3">
+      <transition id="continue" target=".pressed_start" />
+    </behavior>
+  </state>
+
+  <private_state id="show_bcd_end_screen">
+    <entry target="." />
+    <exit id="finished" />
+
+    <behavior id="UIPageBCDEndScreen">
+      <transition id="continue" target=".finished" />
+    </behavior>
+  </private_state>
+
+  <state id="is_video_playing">
+    <entry target="." />
+    <exit id="true" />
+    <exit id="false" />
+
+    <behavior id="VideoIsPlaying">
+      <transition id="true" target=".true" />
+      <transition id="false" target=".false" />
+    </behavior>
+  </state>
+
+  <state id="show_network_waiting_for_signup">
+    <behavior id="UIPageNetworkWaitingForSignup" />
+  </state>
+
+  <state id="show_matchmaking_in_progress_prompt">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPageMatchmakingInProgressPromptPopup">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_party_member_missing_entitlement_popup">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="continue" />
+
+    <behavior id="UIPagePartyMemberMissingEntitlementPopupPrompt">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_party_member_not_qualified_for_life_popup">
+    <entry target="." />
+    <exit id="continue" />
+    <exit id="back" />
+
+    <behavior id="UIPagePartyMemberNotQualifiedForLifePromptPopup">
+      <transition id="continue" target=".continue" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <private_state id="show_expansion_upsell">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageExpansionUpsell">
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="DisablePlayerCarControlsWrapper" />
+  </private_state>
+
+  <state id="show_expansion_one_upsell">
+    <exit id="back" />
+
+    <node state="show_track_expansion_upsell_internal" expansion="ExpansionOne">
+      <exit id="back" target=".back" />
+    </node>
+  </state>
+
+  <state id="show_expansion_two_upsell">
+    <exit id="back" />
+
+    <node state="show_track_expansion_upsell_internal" expansion="ExpansionTwo">
+      <exit id="back" target=".back" />
+    </node>
+  </state>
+
+  <private_state id="show_track_expansion_upsell_internal">
+    <exit id="back" />
+
+    <parameter id="expansion" type="string" />
+
+    <behavior id="ModuleMethodCallWrapper" module_id="ContentUpsellModule" enter_method="PrepareUpsellDataFromExpansionEnum" enter_argument="{expansion}" exit_method="ClearUpsellData" />
+
+    <node state="global.switch_on_module_method_bool" module_id="ContentUpsellModule" method="IsUpsellDataReady">
+      <exit id="true" target="__show_expansion_upsell" />
+      <exit id="false" target=".back" />
+    </node>
+
+    <node id="__show_expansion_upsell" state="show_expansion_upsell">
+      <exit id="back" target="_module_method_call" />
+    </node>
+
+    <node id="_module_method_call" state="global.module_method_call" module_id="ContentUpsellModule" method="RaiseContentShownStat" argument="false">
+      <exit target=".back" />
+    </node>
+  </private_state>
+
+  <state id="show_content_highlight_sheet">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageContentHighlightSheet">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_treasure_hunt_menu">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="show_on_map" />
+
+    <behavior id="UIPageTreasureHuntMenu">
+      <transition id="show_on_map" target=".show_on_map" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_empty_scene_with_message_box">
+    <entry target="." />
+    <exit id="continue" />
+
+    <parameter id="title" type="string" value="" />
+    <parameter id="message" type="string" value="" />
+
+    <behavior id="UIPageStateflowMessageBox" title="{title}" message="{message}">
+      <transition id="continue" target=".continue" />
+    </behavior>
+  </state>
+
+  <state id="show_popup_start_online_event">
+    <entry target="." />
+    <exit id="start" />
+    <exit id="wait" />
+    <exit id="cancel" />
+
+    <behavior id="UIPagePopupStartOnlineEvent">
+      <transition id="start" target=".start" />
+      <transition id="wait" target=".wait" />
+      <transition id="cancel" target=".cancel" />
+    </behavior>
+  </state>
+
+  <state id="show_festival_series_history">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="view_series" />
+
+    <behavior id="UIPageFestivalSeriesHistory" isBack="{IsEntry enterback}">
+      <transition id="view_series" target=".view_series" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_festival_pass">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="world_map" />
+    <exit id="monthly_rivals" />
+    <exit id="forza_events_overview" />
+    <exit id="series_rewards" />
+    <exit id="car_restrictions" />
+    <exit id="view_past_series" />
+    <exit id="the_trial" />
+    <exit id="seasonal_games" />
+
+    <behavior id="UIPageFestivalPassScene" isBack="{IsEntry enterback}">
+      <transition id="world_map" target=".world_map" />
+      <transition id="monthly_rivals" target=".monthly_rivals" />
+      <transition id="forza_events_overview" target=".forza_events_overview" />
+      <transition id="series_rewards" target=".series_rewards" />
+      <transition id="car_restrictions" target=".car_restrictions" />
+      <transition id="view_past_series" target=".view_past_series" />
+      <transition id="the_trial" target=".the_trial" />
+      <transition id="seasonal_games" target=".seasonal_games" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="festival_pass_background_start">
+    <parameter id="cutscene_component_id" type="string" value="FestivalPassBackgroundCinematic" />
+
+    <node state="global.load_cutscene_and_wait" parent_entity_id="global/festival_pass" cutscene_component_id="{cutscene_component_id}" is_sibling="false" />
+    <node state="global.change_ui_scene_on_ui_panel" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" is_sibling="false" panel_name="SceneRoot.ForzaUIPanel001" scene_name="Billboard" />
+    <node state="global.enable_cutscene_loop_point" cutscene_component_id="{cutscene_component_id}" loop_point_name="01_LOOP_end_WHEELSPIN" parent_entity_id="global/festival_pass" is_sibling="false" />
+    <node state="global.prepare_and_play_cutscene" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" is_sibling="false" frame_delay="true" />
+    <node state="global.jump_to_cutscene_bookmark" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" bookmark_name="01_LOOP_start_WHEELSPIN" is_sibling="false" />
+    <node state="global.fire_ui_event_on_ui_panel" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" is_sibling="false" panel_name="SceneRoot.ForzaUIPanel001" event_name="SetSource:Media/UI/Videos/Videowall_Seasons_01.bk2" />
+    <node state="global.switch_render_mode" mode="WhitespaceWheelSpin" />
+  </state>
+
+  <state id="fesitval_pass_background_end">
+    <parameter id="cutscene_component_id" type="string" value="FestivalPassBackgroundCinematic" />
+
+    <node state="global.enable_cutscene_loop_point" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" is_sibling="false" loop_point_name="01_LOOP_end_WHEELSPIN" is_enabled="false" />
+    <node state="global.jump_to_cutscene_bookmark" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" bookmark_name="01_LOOP_start_WHEELSPIN" is_sibling="false" />
+    <node state="global.wait_for_cutscene" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" is_sibling="false" frame_delay="true" />
+    <node state="global.unload_cutscene" cutscene_component_id="{cutscene_component_id}" parent_entity_id="global/festival_pass" is_sibling="false" />
+  </state>
+
+  <state id="show_star_card_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="challenges" />
+
+    <behavior id="UIPageStarCardCategoryScene" isBack="{IsEntry enterback}">
+      <transition id="challenges" target=".challenges" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_star_card_challenges_menu">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageStarCardChallengesScene">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_star_card_car_collection_menu">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="autoshow" />
+
+    <behavior id="UIPageCarSelectCarCollection">
+      <transition id="autoshow" target=".autoshow" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="set_player_map_icon_visibility">
+    <parameter id="visible" type="bool" />
+
+    <behavior id="SetPlayerMapIconVisibility" visible="{visible}" />
+  </state>
+
+  <state id="show_map_eliminator">
+    <exit id="back" />
+    <exit id="intiate_fast_travel" />
+    <exit id="return_to_hud" />
+
+    <parameter id="elim_phase" type="string" value="Idle" />
+    <parameter id="fast_travel_on_ui_timer_complete" type="bool" value="false" />
+
+    <behavior id="NetworkWaitForCountdownEvent" type="LocalForUi" on_complete_broadcast_event="EliminatorPregameTimeOut" />
+    <behavior id="UIPageMapEliminator" eliminator_phase="{elim_phase}" fast_travel_on_ui_timer_complete="{fast_travel_on_ui_timer_complete}">
+      <transition id="return_to_hud" target="restore_render_mode_return_to_hud" />
+      <transition id="intiate_fast_travel" target="restore_render_mode_intiate_fast_travel" />
+      <transition id="back" target="restore_render_mode_back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target="restore_render_mode_return_to_hud" />
+    </behavior>
+
+    <behavior id="DisablePlayerCarControlsWrapper" />
+
+    <node state="network.set_player_held_flag" isPlayerHeld="true" reason="map" />
+    <node state="global.switch_render_mode" mode="RenderDisable">
+      <exit target="." />
+    </node>
+
+    <node id="restore_render_mode_return_to_hud" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_join_return_to_hud" state="network.set_player_held_flag" isPlayerHeld="false" reason="map">
+      <exit target=".return_to_hud" />
+    </node>
+
+    <node id="restore_render_mode_intiate_fast_travel" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_intiate_fast_travel" state="network.set_player_held_flag" isPlayerHeld="false" reason="map">
+      <exit target=".intiate_fast_travel" />
+    </node>
+
+    <node id="restore_render_mode_back" state="global.switch_to_previous_render_mode" />
+    <node id="unset_player_held_flag_back" state="network.set_player_held_flag" isPlayerHeld="false" reason="map">
+      <exit target=".back" />
+    </node>
+  </state>
+
+  <state id="show_brick_challenges">
+    <entry target="." />
+    <exit id="back" />
+    <exit id="exit_to_freeroam" />
+
+    <parameter id="force_pin_challenge" type="bool" value="false" />
+    <parameter id="can_exit_to_freeroam" type="bool" value="false" />
+
+    <behavior id="EnableMixerSnapshotWrapper" snapshot="FLOW_BrickChallenge" paramList="Fade_In=0,Fade_Out=0.2" />
+    <behavior id="UIPageBrickChallenges" force_pin_challenge="{force_pin_challenge}" can_exit_to_freeroam="{can_exit_to_freeroam}">
+      <transition id="exit_to_freeroam" target=".exit_to_freeroam" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_brick_challenge_flow_with_exit_to_freeroam">
+    <exit id="back" />
+    <exit id="exit_to_freeroam" />
+
+    <parameter id="force_pin_challenge" type="bool" value="false" />
+    <parameter id="can_exit_to_freeroam" type="bool" value="true" />
+
+    <node state="global.check_track_bool" property="BrickChallengesEnabled">
+      <exit id="true" target="__show_brick_challenges" />
+      <exit id="false" target=".back" />
+    </node>
+
+    <node id="__show_brick_challenges" state="show_brick_challenges" force_pin_challenge="{force_pin_challenge}" can_exit_to_freeroam="{can_exit_to_freeroam}">
+      <exit id="back" target=".back" />
+      <exit id="exit_to_freeroam" target=".exit_to_freeroam" />
+    </node>
+  </state>
+
+  <state id="show_brick_challenge_flow">
+    <exit id="back" />
+
+    <parameter id="force_pin_challenge" type="bool" value="false" />
+
+    <node state="show_brick_challenge_flow_with_exit_to_freeroam" force_pin_challenge="{force_pin_challenge}" can_exit_to_freeroam="false">
+      <exit id="back" target=".back" />
+      <exit id="exit_to_freeroam" target=".back" />
+    </node>
+  </state>
+
+  <state id="set_car_view_garage_car_id_sticky_for_current_car">
+    <behavior id="SetCarView_GarageCarIdStickyForCurrentCar" />
+  </state>
+
+  <state id="campaign_screen_from_map">
+    <exit id="to_my_horizon_life" />
+    <exit id="to_brick_challenges" />
+
+    <node state="track_swap.switch_on_active_track">
+      <exit id="other" target=".to_my_horizon_life" />
+      <exit id="default" target=".to_my_horizon_life" />
+      <exit id="expansion_one" target=".to_my_horizon_life" />
+      <exit id="expansion_two" target=".to_brick_challenges" />
+    </node>
+  </state>
+
+  <state id="postpone_map_animations_of_type">
+    <parameter id="type" type="string" />
+    <parameter id="map_id" type="string" value="default" />
+
+    <behavior id="MapAnimationModuleMethodCall" method="PostponeAnimationsOfType" argument="{type}" map_id="{map_id}" />
+  </state>
+
+  <state id="show_thread_minor_objectives_scene">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageMinorObjectivesScene" isBack="{IsEntry enterback}">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_language_select">
+    <entry target="." />
+    <exit id="back" />
+
+    <behavior id="UIPageLanguageSelect">
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="language_select_flow">
+    <exit id="back" />
+
+    <node state="show_language_select">
+      <exit id="back" target=".back" />
+    </node>
+  </state>
+
+  <state id="show_online_confirmation">
+    <entry target="." />
+    <exit id="confirm" />
+    <exit id="cancel" />
+    <exit id="back" />
+
+    <behavior id="UIPageOnlineConfirmation">
+      <transition id="confirm" target=".confirm" />
+      <transition id="cancel" target=".cancel" />
+      <transition id="back" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="show_eliminator_announcement_as_scene_and_continue">
+    <behavior id="UIPageEliminatorAnnouncement" />
+  </state>
+
+  <state id="show_rare_car_dealership">
+    <node id="__show_rare_car_dealership_scene" state="show_rare_car_dealership_scene">
+      <exit id="exit" target=".exit" />
+      <exit id="refresh" target="__show_empty_scene_and_continue" />
+      <exit id="to_vote" target="__show_vote_screen" />
+    </node>
+
+    <node id="__show_empty_scene_and_continue" state="show_empty_scene_and_continue">
+      <exit target="__show_rare_car_dealership_scene" />
+    </node>
+
+    <node id="__show_vote_screen" state="show_rare_car_dealership_vote_screen">
+      <exit target="__show_empty_scene_and_continue" />
+    </node>
+  </state>
+
+  <private_state id="show_rare_car_dealership_scene">
+    <entry target="." />
+    <exit id="exit" />
+    <exit id="refresh" />
+    <exit id="to_vote" />
+
+    <behavior id="UIPageRareCarDealershipShop">
+      <transition id="refresh" target=".refresh" />
+      <transition id="to_vote" target=".to_vote" />
+      <transition id="back" target=".exit" />
+    </behavior>
+  </private_state>
+
+  <private_state id="show_rare_car_dealership_vote_screen">
+    <entry target="." />
+
+    <behavior id="UIPageRareCarDealershipVote">
+      <transition id="back" />
+    </behavior>
+  </private_state>
+
+  <state id="show_rare_car_dealership_introduction_popup">
+    <entry target="." />
+    <exit id="yes" />
+    <exit id="no" />
+
+    <behavior id="UIPagePopupRareCarDealershipIntroduction" isBack="{IsEntry enterback}">
+      <transition id="yes" target=".yes" />
+      <transition id="no" target=".no" />
+    </behavior>
+  </state>
+
+  <state id="show_super7_signup_select">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="back" />
+    <exit id="super7" />
+    <exit id="high_stakes" />
+    <exit id="exit" />
+
+    <behavior id="UIPageSuper7EventSelect" isBack="{IsEntry enterback}">
+      <transition id="super7" target=".super7" />
+      <transition id="high_stakes" target=".high_stakes" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".exit" />
+    </behavior>
+  </state>
+
+  <state id="show_challenge_card_slot_menu">
+    <entry id="enter" target="." />
+    <entry id="enterback" target="." />
+    <exit id="solo" />
+    <exit id="coop" />
+    <exit id="create_challenge" />
+    <exit id="back" />
+
+    <behavior id="UIPageChallengeCardSlotMenu">
+      <transition id="solo" target=".solo" />
+      <transition id="coop" target=".coop" />
+      <transition id="create_challenge" target=".create_challenge" />
+      <transition id="back" target=".back" />
+    </behavior>
+
+    <behavior id="OnParentTransition">
+      <transition id="ParentTransition" target=".back" />
+    </behavior>
+  </state>
+
+  <state id="set_up_ui_screens_for_screen_reader">
+    <node state="global.add_readable_scene_exception" scene_enum="EmptySceneWithSpinner" />
+    <node state="global.add_readable_scene_exception" scene_enum="FMVLoading" />
+    <node state="global.add_readable_scene_exception" scene_enum="SeasonTransitionFMVLoading" />
+    <node state="global.add_readable_scene_exception" scene_enum="Loading" />
+    <node state="global.add_readable_scene_exception" scene_enum="NonFunctionalLoading" />
+    <node state="global.add_readable_scene_exception" scene_enum="WaitForExpansionInstall" />
+    <node state="global.add_readable_scene_exception" scene_enum="WaitForInstall" />
+    <node state="global.add_readable_scene_exception" scene_enum="WaitForInstallFromSplash" />
+  </state>
+
+  <state id="show_empty_scene_with_skip_button_prompt">
+    <behavior id="UIPageLimitedPressButtonPrompt" show_skip_option="true" />
+  </state>
+</stategroup>
