@@ -234,3 +234,46 @@ Fixes:
   re-inserted if absent (no blind latch). Unproven in game:
   collection inner array offset, kTunePages order vs the
   dumped category order, coll-add actually landing.
+
+## 5.2.8 tuning rows: collection layout + localized titles (2027-01-01)
+
+Evidence (5.2.7 log): Categories collection +0x10 vt-like,
++0x28/+0x30 static, no array found; Options getter title='',
+idx=-1, content=-1 on every tab, so no row was ever inserted.
+
+Dump audit (fh4_image.bin) root causes:
+- Collection object is 0x50 bytes: vt +0, refcount +8, type
+  descriptor +0x10 (the "vt-like" field), interface vtables
+  +0x28/+0x30/+0x38/+0x40 (the "static" fields), inner list
+  +0x48. Inner: array object +0x20, count +0x28, version
+  +0x2C; array object: elements +0x20, capacity +0x28. There
+  is no element array in the collection object itself, which
+  is why the old offset scan found nothing. Add is main vt[9]
+  Insert(count,item) (page ctor 0x1F8ACB0; Options iface Add
+  at coll+0x28 vt[0] wraps the same Insert), remove is vt[13]
+  RemoveAt(index); both raise CollectionChanged.
+- Category/slider/header titles are localized converted
+  strings, not literals: MakeLoc("Tuning",hash) -> convert
+  0x3AACCF0 gives a 0x38 object (vt 0x5B9BBF8, text +0x20,
+  length +0x28, source +0x30). Reading +8 (refcount) as a
+  wchar_t* gave title=''. Literal objects (vt 0x5B58A18,
+  buffer +8) passed to the slider/header ctor also got their
+  buffer pointer incremented by the ctor refcount inc.
+- Categories are constructed in page ctor 0x1F8ACB0 in
+  TuningVM collection order VM+0x50..+0x90; TuningVM type
+  0x7F403E0 properties name them Tires, Gearing, Alignment,
+  AntiRollBars, Springs, Damping, Aero, Brakes, Differential
+  (= kTunePages). Title hashes: a501f8fd, 0d42ea59,
+  83ddad6b, 9630c994, bd88f4c0, 2d44fa39, aaca0683,
+  1762734c, 2b26ae75.
+
+Fix: enumerate collections via inner layout; tab = category
+index in Categories, cross-checked by Options coll pointer
+vs VM+0x50..+0x90 and captured category array (title/content
+keywords locale-dependent, last resort); own slider/header
+titles manufactured as converted strings (literal -> convert
+0x3AACCF0); add via vt[9] Insert(count), remove via vt[13]
+RemoveAt, presence verified by element scan, reentrancy
+guard for CollectionChanged re-entering the Options getter.
+Unproven in game until tested: row renders/selects, value
+setter round-trip.

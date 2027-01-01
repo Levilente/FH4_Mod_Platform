@@ -472,6 +472,7 @@ static void upg_note_fit(int garage,long long partid,const char* via){
 // loaner distinction unproven, row hidden at garage 0 unless a
 // visible callback opts in. Callbacks on UI thread.
 extern "C" __declspec(dllexport) void* FH4PlatformMakeLiteral(const wchar_t* text);
+extern "C" __declspec(dllexport) void FH4PlatformStringRelease(void* o);
 typedef float (*FH4TuningGetFn)(void* user,int garage_id);
 typedef void (*FH4TuningSetFn)(void* user,int garage_id,float v);
 typedef int (*FH4TuningVisibleFn)(void* user,int garage_id);
@@ -486,7 +487,6 @@ struct TuneRow{ std::string mod,key,page,label,help,band,row,unit;
  void* inserted_coll=nullptr; bool inserted=false; bool absent_logged=false; };
 static std::vector<TuneRow*> g_tune_rows;
 static SRWLOCK g_tune_lock=SRWLOCK_INIT;
-static void* g_tuning_vm=nullptr;
 static const char* kTunePages[9]={"tires","gearing","alignment","antirollbars",
  "springs","damping","aero","brakes","differential"};
 static std::wstring tune_ini(){ return g_mods_dir+L"\\platform-tuning.ini"; }
@@ -515,73 +515,176 @@ static void tune_set(TuneRow* r,int garage,float v){
    WritePrivateProfileStringW(sec,wk.c_str(),buf,tune_ini().c_str()); }
  plat_log("tuning row set %s/%s garage=%d value=%.4f\\n",r->mod.c_str(),r->key.c_str(),garage,v); }
 static std::wstring widen(const std::string& s){ return std::wstring(s.begin(),s.end()); }
+// 5.2.8 dump audit (fh4_image.bin): category/slider/header
+// Title objects are NOT literal strings. Vanilla builds them as
+// MakeLoc("Tuning",hash) -> convert 0x3AACCF0, yielding a
+// 0x38-byte string object (vt RVA 0x5B9BBF8, refcount +8,
+// type +0x10, wchar_t* text +0x20, length +0x28, source string
+// +0x30). Literal objects (vt 0x5B58A18) instead hold the
+// wchar_t* buffer at +8 / capacity +0x10 and have no refcount:
+// passing one to the slider/header ctor (which incs [obj+8])
+// corrupts the buffer pointer. So manufacture converted
+// strings exactly like vanilla: literal -> 0x3AACCF0 convert
+// (it addrefs the source and keeps it at +0x30, text via
+// source vt[7]) -> release our literal ref. The ctor incs the
+// converted ref; drop our tmp ref after, like vanilla sites.
+static void tune_decref(void* o){
+ if(o&&!IsBadReadPtr(o,0x10)&&--*(int*)((char*)o+8)==0){
+   unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+   ((void(*)(void*))(base+0x4B0570))(o); } }
+static void* tune_make_string(const std::string& text){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void* lit=FH4PlatformMakeLiteral(widen(text).c_str());
+ if(!lit)return nullptr;
+ void* conv=nullptr;
+ typedef void* (*ConvertFn)(void**,void**);
+ ((ConvertFn)(base+0x3AACCF0))(&conv,&lit);
+ FH4PlatformStringRelease(lit);
+ return conv; }
 static void tune_make_objects(TuneRow* r){
  if(r->slider)return;
  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
  typedef void* (*AllocFn)(size_t,void*);
  AllocFn alloc=(AllocFn)(base+0x3B2B1F0);
- void* title=FH4PlatformMakeLiteral(widen(r->row).c_str());
- void* help=FH4PlatformMakeLiteral(widen(r->help).c_str());
+ void* title=tune_make_string(r->row);
+ void* help=tune_make_string(r->help);
  r->slider=alloc(0xA8,base+0x7F40340);
  if(r->slider){
    typedef void (*SliderCtor)(void*,void*,void*,int,int,int,int,int);
    ((SliderCtor)(base+0x1F70640))(r->slider,title,help,0,0,r->decimals,0,0); }
+ tune_decref(title); tune_decref(help);
  char mnb[32],mxb[32];
  _snprintf(mnb,32,"%g",(double)r->mn); _snprintf(mxb,32,"%g",(double)r->mx);
+ void* band=tune_make_string(r->band);
+ void* mn=tune_make_string(mnb);
+ void* mx=tune_make_string(mxb);
+ void* unit=tune_make_string(r->unit);
  r->header=alloc(0x50,base+0x7F402A0);
  if(r->header){
    typedef void (*HeaderCtor)(void*,void*,void*,void*,void*);
-   ((HeaderCtor)(base+0x1F72AD0))(r->header,
-     FH4PlatformMakeLiteral(widen(r->band).c_str()),
-     FH4PlatformMakeLiteral(widen(mnb).c_str()),
-     FH4PlatformMakeLiteral(widen(mxb).c_str()),
-     FH4PlatformMakeLiteral(widen(r->unit).c_str())); }
- plat_log("tuning row objects %s/%s slider=%p header=%p title=%p\\n",
+   ((HeaderCtor)(base+0x1F72AD0))(r->header,band,mn,mx,unit); }
+ tune_decref(band); tune_decref(mn); tune_decref(mx); tune_decref(unit);
+ plat_log("tuning row objects %s/%s slider=%p header=%p title=%p\n",
    r->mod.c_str(),r->key.c_str(),r->slider,r->header,title); }
+// Collection layout (5.2.8 audit, ctor 0x1F703F0/0x18E9A60,
+// Insert vt[9] 0x1F85D40/0x18F9250, RemoveAt vt[13]
+// 0x1F91EE0/0x19013A0, iface Add coll+0x28 vt[0]
+// 0x1F79E90/0x18F04D0): object 0x50 bytes, vt +0, refcount
+// +8, type descriptor +0x10 (the "vt-like" field in the log),
+// interface vtables at +0x28/+0x30/+0x38/+0x40 (the "static"
+// fields; there is no element array in the object itself),
+// inner list +0x48. Inner: array object +0x20, count +0x28,
+// version +0x2C. Array object: elements wchar-sized ptr array
+// +0x20, capacity +0x28. Add = main vt[9] Insert(count,item)
+// (proven in page ctor 0x1F8ACB0 for Categories and inside
+// the Options iface Add); it grows, stores, incs item ref,
+// count++, raises CollectionChanged. Remove = vt[13]
+// RemoveAt(index). Enumerate via elements/count below.
+static bool tune_coll_elems(void* coll,void*** elems_out,int* count_out){
+ if(elems_out)*elems_out=nullptr; if(count_out)*count_out=-1;
+ if(!coll||IsBadReadPtr(coll,0x50))return false;
+ void* inner=*(void**)((char*)coll+0x48);
+ if(!inner||IsBadReadPtr(inner,0x30))return false;
+ void* arr=*(void**)((char*)inner+0x20);
+ if(!arr||IsBadReadPtr(arr,0x30))return false;
+ int count=*(int*)((char*)inner+0x28);
+ int cap=*(int*)((char*)arr+0x28);
+ void** elems=*(void***)((char*)arr+0x20);
+ if(count<0||count>4096||cap<count||cap>65536)return false;
+ if(count>0&&(!elems||IsBadReadPtr(elems,(size_t)count*8)))return false;
+ if(elems_out)*elems_out=elems;
+ if(count_out)*count_out=count;
+ return true; }
+static int tune_coll_index(void* coll,void* item){
+ void** elems=nullptr; int count=-1;
+ if(!item||!tune_coll_elems(coll,&elems,&count))return -1;
+ for(int i=0;i<count;i++)if(elems[i]==item)return i;
+ return -1; }
+static int tune_coll_find(void* coll,void* item,int* count_out){
+ void** elems=nullptr; int count=-1;
+ bool ok=tune_coll_elems(coll,&elems,&count);
+ if(count_out)*count_out=ok?count:-1;
+ if(!ok||!item)return -1;
+ for(int i=0;i<count;i++)if(elems[i]==item)return i;
+ return -1; }
+static unsigned tune_rva(void* p){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ return p?(unsigned)((unsigned char*)p-base):0; }
 static void tune_coll_add(void* coll,void* item,const char* what){
- if(!coll||!item||IsBadReadPtr(coll,0x40))return;
- void* sub=(char*)coll+0x28; void** vt=*(void***)sub;
- plat_log("tuning coll add %s coll=%p item=%p subvt=%p fields %p %p %p %p\\n",what,coll,item,vt,
-   *(void**)((char*)coll+0x18),*(void**)((char*)coll+0x20),
-   *(void**)((char*)coll+0x28),*(void**)((char*)coll+0x30));
- if(vt&&!IsBadReadPtr(vt,8)&&vt[0])((void(*)(void*,void*))vt[0])(sub,item); }
+ void** elems=nullptr; int count=-1;
+ if(!item||!tune_coll_elems(coll,&elems,&count)){
+   plat_log("tuning coll add %s coll=%p item=%p REJECTED (bad collection layout)\n",
+     what,coll,item); return; }
+ void** vt=*(void***)coll;
+ plat_log("tuning coll add %s coll=%p vt_rva=0x%X type_rva=0x%X count=%d item=%p insert_rva=0x%X\n",
+   what,coll,tune_rva(vt),tune_rva(*(void**)((char*)coll+0x10)),count,item,
+   vt&&!IsBadReadPtr(vt,0x50)?tune_rva(vt[9]):0);
+ if(vt&&!IsBadReadPtr(vt,0x50)&&vt[9])
+   ((void(*)(void*,int,void*))vt[9])(coll,count,item); }
 static void tune_coll_remove(void* coll,void* item,const char* what){
- // Inner list array at coll+0x20, count coll+0x28 is subobject;
- // exact remove fn unmapped: scan plausible array slots and
- // shift, log everything so first test names the layout.
- plat_log("tuning coll remove %s coll=%p item=%p (layout logged, shift attempted)\\n",what,coll,item);
- if(!coll||!item||IsBadReadPtr(coll,0x40))return;
- void** arr=*(void***)((char*)coll+0x20);
- if(!arr||IsBadReadPtr(arr,8))return;
- for(int i=0;i<256;i++){ if(IsBadReadPtr(arr+i,8))break;
-   if(arr[i]==item){ for(int j=i;j<255;j++){ arr[j]=arr[j+1]; if(!arr[j])break; }
-     plat_log("tuning coll remove shifted at index %d\\n",i); return; } }
- plat_log("tuning coll remove: item not found in coll+0x20 array\\n"); }
+ int idx=tune_coll_index(coll,item);
+ void** elems=nullptr; int count=-1; tune_coll_elems(coll,&elems,&count);
+ plat_log("tuning coll remove %s coll=%p item=%p index=%d count=%d\n",
+   what,coll,item,idx,count);
+ if(idx<0||!coll||IsBadReadPtr(coll,8))return;
+ void** vt=*(void***)coll;
+ if(vt&&!IsBadReadPtr(vt,0x70)&&vt[13])
+   ((void(*)(void*,int))vt[13])(coll,idx); }
 static void* g_orig_options_get=nullptr;
 static void* g_orig_categories_get=nullptr;
-static void* g_categories_coll=nullptr; // 5.2.6: captured via Categories getter
+static void* g_categories_coll=nullptr; // captured via Categories getter
 static void* g_categories_page=nullptr;
-// 5.2.6 dump audit (fh4_image.bin, base 0x7FF6D9950000):
-// category type 0x7F40160 has exactly two properties: Title
-// desc 0x7F43670 getter 0x1F83F20 reads obj+0x48, Options desc
-// 0x7F436F0 getter 0x1F82240 reads obj+0x50. Page type
+static void* g_tune_vm=nullptr;          // page+0xDF8 TuningVM
+static void* g_tune_vm_colls[9]={0};     // VM+0x50..+0x90 tab collections
+static void* g_tune_cat_objs[9]={0};     // Categories elements in order
+static volatile LONG g_tune_getter_tid=0; // reentrancy guard (Insert notify)
+// 5.2.8 dump audit (fh4_image.bin, base 0x7FF6D9950000):
+// TuneCategoryDataItem type 0x7F40160: Title desc 0x7F43670
+// getter 0x1F83F20 reads obj+0x48, Options desc 0x7F436F0
+// getter 0x1F82240 reads obj+0x50. TuneMenu page type
 // 0x7F40200: Categories desc 0x7F438F0 getter 0x1F80150 reads
 // page+0x3D8, Tuning desc 0x7F437F0 reads page+0xDF8 (never
-// bound in A_TuningOptions.xaml: ItemsSource={Binding
-// Categories}, rows {Binding SelectedItem.Options}). So tab
-// identity = index of the category object inside the captured
-// Categories collection, cross-checked by its Title literal
-// text (literal obj: +8 wchar_t* buffer, +0x10 capacity, from
-// ctor 0x37D2320 -> 0x37E15C0). Slider Title obj at +0x70,
-// header Title obj at +0x30 (same literal layout).
+// bound in A_TuningOptions.xaml). Categories are constructed
+// in page ctor 0x1F8ACB0 in TuningVM collection order
+// VM+0x50,+0x58,...,+0x90, which the TuningVM type 0x7F403E0
+// property list names Tires,Gearing,Alignment,AntiRollBars,
+// Springs,Damping,Aero,Brakes,Differential = kTunePages.
+// Title hashes ("Tuning" table): a501f8fd 0d42ea59 83ddad6b
+// 9630c994 bd88f4c0 2d44fa39 aaca0683 1762734c 2b26ae75.
+// Titles are localized converted strings (text +0x20, see
+// tune_make_string), so keyword matching is locale-dependent
+// and only a cross-check: tab identity is the category index
+// in the Categories collection, cross-checked against the
+// Options collection pointer vs VM+0x50..+0x90. Slider Title
+// obj +0x70 / Help +0x80, header Title +0x30 (converted
+// strings, same layout).
 static bool tune_read_literal(void* lit,char* out,int cap){
- out[0]=0; if(!lit||IsBadReadPtr(lit,0x18))return false;
- const wchar_t* w=*(const wchar_t**)((char*)lit+8);
+ out[0]=0; if(!lit||IsBadReadPtr(lit,0x38))return false;
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void* vt=*(void**)lit;
+ const wchar_t* w=nullptr; int len=-1;
+ if(vt==base+0x5B9BBF8){          // converted string
+   w=*(const wchar_t**)((char*)lit+0x20);
+   len=*(int*)((char*)lit+0x28);
+ } else if(vt==base+0x5B58A18){   // literal string
+   w=*(const wchar_t**)((char*)lit+8);
+ } else if(vt==base+0x5B589A0){   // localized string: vt[7] text
+   void** v=*(void***)lit;
+   if(v&&!IsBadReadPtr(v,0x40)&&v[7])
+     w=((const wchar_t*(*)(void*))v[7])(lit);
+ } else {
+   // Unknown string kind: log its vtable once via caller title
+   // dump; do not guess an offset (that was the title='' bug).
+   return false; }
  if(!w||IsBadReadPtr(w,2))return false;
- int n=0; for(;n<cap-1&&n<96;n++){ wchar_t c=w[n];
+ if(len<0||len>512)len=512;
+ int n=0; for(;n<cap-1&&n<len&&n<96;n++){ wchar_t c=w[n];
    if(IsBadReadPtr(w+n,2))return false;
    if(!c)break; out[n]=(c>=32&&c<127)?(char)c:'?'; }
  out[n]=0; return n>0; }
+static unsigned tune_str_vt_rva(void* lit){
+ if(!lit||IsBadReadPtr(lit,8))return 0;
+ return tune_rva(*(void**)lit); }
 static int tune_tab_from_title(const char* t){
  std::string l=t?t:""; for(auto&c:l)c=(char)tolower((unsigned char)c);
  struct Kw{int tab;const char* kw;};
@@ -591,88 +694,80 @@ static int tune_tab_from_title(const char* t){
   {6,"aero"},{6,"downforce"},{0,"tire"},{0,"tyre"}};
  for(auto&k:kws)if(l.find(k.kw)!=std::string::npos)return k.tab;
  return -1; }
-// Scan plausible pointer-array fields of a collection object
-// for item; returns array offset or -1, count via out param.
-// Collection inner layout is not fully mapped, so equality
-// scan over bounded, read-checked slots is the honest probe.
-static int tune_coll_find(void* coll,void* item,int* count_out){
- if(count_out)*count_out=-1;
- if(!coll||!item||IsBadReadPtr(coll,0x48))return -1;
- for(int off=0x08;off<=0x40;off+=8){
-  void** arr=*(void***)((char*)coll+off);
-  if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
-  int cnt=0; bool found=false;
-  for(int i=0;i<256;i++){ if(IsBadReadPtr(arr+i,8))break;
-    void* e=arr[i]; if(!e)break; cnt++;
-    if(e==item)found=true; }
-  if(found){ if(count_out)*count_out=cnt; return off; } }
- return -1; }
-static int tune_coll_index(void* coll,void* item){
- if(!coll||!item||IsBadReadPtr(coll,0x48))return -1;
- for(int off=0x08;off<=0x40;off+=8){
-  void** arr=*(void***)((char*)coll+off);
-  if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
-  for(int i=0;i<256;i++){ if(IsBadReadPtr(arr+i,8))break;
-    void* e=arr[i]; if(!e)break;
-    if(e==item)return i; } }
- return -1; }
 static void* tune_categories_getter(void* out,void* desc,void* obj){
  typedef void* (*GetFn)(void*,void*,void*);
  void* ret=((GetFn)g_orig_categories_get)(out,desc,obj);
  void* coll=out?*(void**)out:nullptr;
  if(coll&&(coll!=g_categories_coll||obj!=g_categories_page)){
   g_categories_coll=coll; g_categories_page=obj;
-  plat_log("tuning Categories getter page=%p coll=%p fields %p %p %p %p %p %p\n",
-    obj,coll,*(void**)((char*)coll+0x10),*(void**)((char*)coll+0x18),
-    *(void**)((char*)coll+0x20),*(void**)((char*)coll+0x28),
-    *(void**)((char*)coll+0x30),*(void**)((char*)coll+0x38));
-  // Dump every category title in collection order: this is the
-  // discriminating evidence for the kTunePages order assumption.
-  for(int off=0x08;off<=0x40;off+=8){
-   void** arr=*(void***)((char*)coll+off);
-   if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
-   int shown=0;
-   for(int i=0;i<32;i++){ if(IsBadReadPtr(arr+i,8))break;
-     void* e=arr[i]; if(!e||IsBadReadPtr(e,0x58))break;
-     char title[128]; void* lit=*(void**)((char*)e+0x48);
-     void* opts=*(void**)((char*)e+0x50);
-     if(tune_read_literal(lit,title,sizeof title)){
-       plat_log("tuning category[%d] obj=%p title='%s' title_tab=%d options=%p (arr_off=0x%X)\n",
-         i,e,title,tune_tab_from_title(title),opts,off); shown++; } }
-   if(shown)break; } }
+  void** elems=nullptr; int count=-1;
+  bool ok=tune_coll_elems(coll,&elems,&count);
+  void* vm=(obj&&!IsBadReadPtr(obj,0xE00))?*(void**)((char*)obj+0xDF8):nullptr;
+  g_tune_vm=vm;
+  for(int i=0;i<9;i++){
+    g_tune_vm_colls[i]=(vm&&!IsBadReadPtr(vm,0x98))?
+      *(void**)((char*)vm+0x50+i*8):nullptr;
+    g_tune_cat_objs[i]=(ok&&i<count)?elems[i]:nullptr; }
+  plat_log("tuning Categories getter page=%p coll=%p vt_rva=0x%X type_rva=0x%X count=%d vm=%p\n",
+    obj,coll,tune_rva(*(void**)coll),
+    tune_rva(*(void**)((char*)coll+0x10)),count,vm);
+  if(ok)for(int i=0;i<count;i++){
+    void* e=elems[i]; char title[128]="";
+    void* lit=(e&&!IsBadReadPtr(e,0x58))?*(void**)((char*)e+0x48):nullptr;
+    void* opts=(e&&!IsBadReadPtr(e,0x58))?*(void**)((char*)e+0x50):nullptr;
+    tune_read_literal(lit,title,sizeof title);
+    void** oe=nullptr; int ocount=-1; tune_coll_elems(opts,&oe,&ocount);
+    plat_log("tuning category[%d] page=%s obj=%p title='%s' title_vt_rva=0x%X options=%p options_count=%d vm_coll=%p match=%d\n",
+      i,i<9?kTunePages[i]:"?",e,title,tune_str_vt_rva(lit),opts,ocount,
+      i<9?g_tune_vm_colls[i]:nullptr,
+      (i<9&&opts&&opts==g_tune_vm_colls[i])?1:0); } }
  return ret; }
 static void* tune_options_getter(void* out,void* desc,void* obj){
  typedef void* (*GetFn)(void*,void*,void*);
  void* ret=((GetFn)g_orig_options_get)(out,desc,obj);
  void* coll=out?*(void**)out:nullptr;
+ // Insert raises CollectionChanged, which can re-enter this
+ // getter on the same thread; SRW exclusive is not recursive.
+ LONG tid=(LONG)GetCurrentThreadId();
+ if(g_tune_getter_tid==tid)return ret;
+ InterlockedExchange(&g_tune_getter_tid,tid);
  int garage=g_upg_active_garage;
- // Tab identity, three independent signals, all logged:
- // (a) index in captured Categories collection, (b) category
- // Title literal text, (c) slider/header titles in the coll.
+ // Tab identity, independent signals, all logged. Primary:
+ // category index in Categories collection (construction
+ // order = kTunePages, proven in page ctor). Cross-check:
+ // Options coll pointer vs TuningVM tab collections, and
+ // category obj vs captured category array. Title/content
+ // keywords are locale-dependent, last resort only.
  int idx_tab=tune_coll_index(g_categories_coll,obj);
+ int vm_tab=-1, cat_tab=-1;
+ for(int i=0;i<9;i++){
+   if(coll&&g_tune_vm_colls[i]==coll)vm_tab=i;
+   if(obj&&g_tune_cat_objs[i]==obj)cat_tab=i; }
  char title[128]=""; void* title_lit=nullptr;
  if(obj&&!IsBadReadPtr(obj,0x58)){ title_lit=*(void**)((char*)obj+0x48);
    tune_read_literal(title_lit,title,sizeof title); }
  int title_tab=tune_tab_from_title(title);
  int content_tab=-1; char content_title[128]="";
- if(coll&&!IsBadReadPtr(coll,0x48)){
-  for(int off=0x08;off<=0x40&&content_tab<0;off+=8){
-   void** arr=*(void***)((char*)coll+off);
-   if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
-   for(int i=0;i<64;i++){ if(IsBadReadPtr(arr+i,8))break;
-     void* e=arr[i]; if(!e||IsBadReadPtr(e,0x88))break;
-     char t[128];
-     if(tune_read_literal(*(void**)((char*)e+0x70),t,sizeof t)){
-       int tb=tune_tab_from_title(t);
-       if(tb>=0){ content_tab=tb; _snprintf(content_title,sizeof content_title,"%s",t); break; } }
-     if(tune_read_literal(*(void**)((char*)e+0x30),t,sizeof t)){
-       int tb=tune_tab_from_title(t);
-       if(tb>=0){ content_tab=tb; _snprintf(content_title,sizeof content_title,"%s",t); break; } } } } }
- int tab=idx_tab>=0&&idx_tab<9?idx_tab:(title_tab>=0?title_tab:content_tab);
- const char* tab_src=idx_tab>=0&&idx_tab<9?"categories-index":
-   (title_tab>=0?"category-title":"coll-content");
- // Log every distinct (coll,obj,tab,garage) - never silent,
- // never one-shot latch like the old tab=-1 single log.
+ { void** elems=nullptr; int count=-1;
+   if(tune_coll_elems(coll,&elems,&count)){
+     unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+     for(int i=0;i<count&&content_tab<0;i++){
+       void* e=elems[i]; if(!e||IsBadReadPtr(e,0x88))continue;
+       void* vt=*(void**)e; char t[128];
+       void* lit=nullptr;
+       if(vt==base+0x517DAC8)lit=*(void**)((char*)e+0x70);       // slider Title
+       else if(vt==base+0x517EBB8)lit=*(void**)((char*)e+0x30);  // header Title
+       else continue;
+       if(tune_read_literal(lit,t,sizeof t)){
+         int tb=tune_tab_from_title(t);
+         if(tb>=0){ content_tab=tb;
+           _snprintf(content_title,sizeof content_title,"%s",t); } } } } }
+ int tab=-1; const char* tab_src="UNRESOLVED";
+ if(idx_tab>=0&&idx_tab<9){ tab=idx_tab; tab_src="categories-index"; }
+ else if(vm_tab>=0){ tab=vm_tab; tab_src="vm-coll"; }
+ else if(cat_tab>=0){ tab=cat_tab; tab_src="category-obj"; }
+ else if(title_tab>=0){ tab=title_tab; tab_src="category-title"; }
+ else if(content_tab>=0){ tab=content_tab; tab_src="coll-content"; }
  { static void* seen_coll[64]={0}; static void* seen_obj[64]={0};
    static int seen_tab[64]={0}; static int seen_garage[64]={0};
    static int seen_n=0; bool known=false;
@@ -680,39 +775,42 @@ static void* tune_options_getter(void* out,void* desc,void* obj){
      seen_tab[i]==tab&&seen_garage[i]==garage)known=true;
    if(!known){ if(seen_n<64){ seen_coll[seen_n]=coll; seen_obj[seen_n]=obj;
        seen_tab[seen_n]=tab; seen_garage[seen_n]=garage; seen_n++; }
-     plat_log("tuning Options getter obj=%p coll=%p title='%s' idx_tab=%d title_tab=%d content_tab=%d content='%s' tab=%d (%s) garage=%d categories_coll=%p tid=%lu\n",
-       obj,coll,title,idx_tab,title_tab,content_tab,content_title,tab,
-       tab>=0?tab_src:"UNRESOLVED",garage,g_categories_coll,GetCurrentThreadId()); } }
+     void** elems=nullptr; int count=-1; tune_coll_elems(coll,&elems,&count);
+     plat_log("tuning Options getter obj=%p coll=%p count=%d title='%s' title_vt_rva=0x%X idx_tab=%d vm_tab=%d cat_tab=%d title_tab=%d content_tab=%d content='%s' tab=%d page=%s (%s) garage=%d categories_coll=%p tid=%lu\n",
+       obj,coll,count,title,tune_str_vt_rva(title_lit),idx_tab,vm_tab,cat_tab,
+       title_tab,content_tab,content_title,tab,
+       tab>=0?kTunePages[tab]:"?",tab_src,garage,g_categories_coll,
+       GetCurrentThreadId()); } }
  if(tab<0||!coll){
-   if(coll)plat_log("tuning Options getter: tab UNRESOLVED obj=%p coll=%p title='%s' - rows NOT inserted, see category dump above\n",obj,coll,title);
+   if(coll)plat_log("tuning Options getter: tab UNRESOLVED obj=%p coll=%p title='%s' - rows NOT inserted (will retry next getter)\n",obj,coll,title);
+   InterlockedExchange(&g_tune_getter_tid,0);
    return ret; }
  AcquireSRWLockExclusive(&g_tune_lock);
  for(auto* r:g_tune_rows){
    if(r->tab!=tab)continue;
    bool vis=r->visible?r->visible(r->user,garage)!=0:garage>0;
-   int cnt=-1; int present_off=r->slider?tune_coll_find(coll,r->slider,&cnt):-1;
-   bool present=present_off>=0;
+   int cnt=-1; int present_idx=r->slider?tune_coll_find(coll,r->slider,&cnt):-1;
+   bool present=present_idx>=0;
    if(vis&&!present){
-     // Not latched: every getter call re-verifies presence in
-     // THIS collection and re-inserts if the game rebuilt it.
      tune_make_objects(r);
      float v=tune_get(r,garage);
      r->normalized=r->mx>r->mn?(v-r->mn)/(r->mx-r->mn):0;
      unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
      typedef void (*BindFn)(void*,float*,int,float,float,float,float);
      if(r->slider)((BindFn)(base+0x1F921C0))(r->slider,&r->normalized,0,r->mn,r->mx,r->step*10,r->step);
-     tune_coll_add(coll,r->header,"header");
+     if(r->header&&tune_coll_index(coll,r->header)<0)
+       tune_coll_add(coll,r->header,"header");
      tune_coll_add(coll,r->slider,"slider");
-     int cnt2=-1; int off2=tune_coll_find(coll,r->slider,&cnt2);
-     r->inserted=off2>=0; r->inserted_coll=off2>=0?coll:nullptr;
-     plat_log("tuning row insert %s/%s page=%s tab=%d garage=%d value=%.4f verify=%s arr_off=0x%X coll_count=%d\n",
+     int cnt2=-1; int idx2=tune_coll_find(coll,r->slider,&cnt2);
+     r->inserted=idx2>=0; r->inserted_coll=idx2>=0?coll:nullptr;
+     plat_log("tuning row insert %s/%s page=%s tab=%d garage=%d value=%.4f verify=%s index=%d coll_count=%d\n",
        r->mod.c_str(),r->key.c_str(),r->page.c_str(),tab,garage,v,
-       off2>=0?"PRESENT":"ABSENT-AFTER-ADD (will retry next getter)",off2,cnt2);
+       idx2>=0?"PRESENT":"ABSENT-AFTER-ADD (will retry next getter)",idx2,cnt2);
    } else if(vis&&present){
      if(!r->inserted||r->inserted_coll!=coll){
        r->inserted=true; r->inserted_coll=coll;
-       plat_log("tuning row present %s/%s page=%s tab=%d garage=%d arr_off=0x%X coll_count=%d\n",
-         r->mod.c_str(),r->key.c_str(),r->page.c_str(),tab,garage,present_off,cnt); }
+       plat_log("tuning row present %s/%s page=%s tab=%d garage=%d index=%d coll_count=%d\n",
+         r->mod.c_str(),r->key.c_str(),r->page.c_str(),tab,garage,present_idx,cnt); }
    } else if(!vis&&present){
      tune_coll_remove(coll,r->slider,"slider");
      tune_coll_remove(coll,r->header,"header");
@@ -725,6 +823,7 @@ static void* tune_options_getter(void* out,void* desc,void* obj){
        r->mod.c_str(),r->key.c_str(),r->page.c_str(),tab,garage);
    } }
  ReleaseSRWLockExclusive(&g_tune_lock);
+ InterlockedExchange(&g_tune_getter_tid,0);
  return ret; }
 static void* g_orig_value_set=nullptr;
 static void tune_value_setter(void* desc,void* obj,void* boxed){
@@ -742,7 +841,7 @@ static void* tune_tuning_getter(void* out,void* desc,void* obj){
  typedef void* (*GetFn)(void*,void*,void*);
  void* ret=((GetFn)g_orig_tuning_get)(out,desc,obj);
  void* vm=out?*(void**)out:nullptr;
- if(vm&&vm!=g_tuning_vm){ g_tuning_vm=vm;
+ if(vm&&vm!=g_tune_vm){ g_tune_vm=vm;
    plat_log("tuning VM captured %p (tab collections +0x50..+0x90)\\n",vm); }
  return ret; }
 static volatile LONG g_tune_hooks=0;
@@ -1684,7 +1783,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.7 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.8 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1895,7 +1994,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.7\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.8\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1942,9 +2041,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.7")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.7",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.7\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.8")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.8",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.8\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1982,7 +2081,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.7 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.8 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2955,7 +3054,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.7"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.8"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -3310,12 +3409,21 @@ static void svc_load_manifest(){
  for(size_t i=0;i<g_svc_mods.size();i++)mclg(" mod %d %s %s settings=%d\n",(int)i,g_svc_mods[i].key.c_str(),g_svc_mods[i].version.c_str(),(int)g_svc_mods[i].settings.size());
 }
 static volatile LONG g_view=-1;
-// DualSense game-state v1. 5.2.7: fresh dynamics ticking is NOT
-// driving (garage preview is simulated with frozen velocity
-// 21-24 m/s and frozen position, log-proven 2027-01-01). Speed is
-// position-delta ground speed; context discriminates by physical
-// consistency. Scalar +0x1880 and velocity +0x120 are log-only
-// comparators. Stationary-from-unknown stays context 0, not faked.
+// DualSense game-state v1. Fresh dynamics ticking is NOT driving
+// (garage preview is simulated with frozen velocity 21-24 m/s and
+// frozen position, log-proven 2027-01-01). Speed is position-delta
+// ground speed; context discriminates by physical consistency.
+// Scalar +0x1880 and velocity +0x120 are log-only comparators.
+// Stationary-from-unknown stays context 0, not faked.
+// 5.2.8 latch: once driving (ctx=1), stopping does NOT flip to
+// garage -- the velocity vector freezes at its last value when
+// stationary in the world too (24.38 m/s pinned, scalar1880=0,
+// log 2027-01-01), so frozen velocity alone is not a garage
+// signal. Latched driving ends only on an explicit signal: the
+// garage preview object (pos ~(0,-1130,0)), a shop query newer
+// than the last motion, or the own Mods page (ctx=2). The
+// inconsistent-frozen-velocity -> ctx=3 path now applies only
+// from unknown, i.e. never drove on this object.
 struct FH4GameState{ unsigned size,seq,valid_mask; int context;
  int garage_id; float rpm,speed_kmh,throttle,brake,clutch,steering;
  int gear; float wheel_slip[4]; int surface[4]; int collision;
@@ -3335,7 +3443,7 @@ struct DynSampler{
  float pos_speed=0,pos110_speed=0,vel_mag=0,scalar1880=0;
  float pos[3]={},vel[3]={};
  int context=0; const char* reason="unknown";
- ULONGLONG drive_since=0,incons_since=0;
+ ULONGLONG drive_since=0,incons_since=0,last_moving=0;
 };
 static DynSampler g_dyn;
 static float dyn_f(void* o,unsigned off){ return *(float*)((char*)o+off); }
@@ -3395,11 +3503,25 @@ static void dyn_sample(void* obj,ULONGLONG now){
  bool moving2=g_dyn.pos_valid&&vel_live&&g_dyn.pos_speed>0.25f;
  bool inconsistent=g_dyn.pos_valid&&g_dyn.vel_mag>2.0f&&
    g_dyn.pos_speed<0.25f&&!vel_live;
+ // Garage preview object sits at ~(0,-1130,0) (log 2027-01-01);
+ // no drivable position is anywhere near it. Explicit signal:
+ // ends the driving latch immediately, pos_valid not required
+ // (the teleport into preview invalidates the pos-delta anchor).
+ bool preview=fabsf(pos[0])<5.0f&&pos[1]<-1000.0f&&fabsf(pos[2])<5.0f;
  int old=g_dyn.context;
- if(moving||moving2){
+ if(preview){
+   g_dyn.drive_since=0; g_dyn.incons_since=0;
+   g_dyn.context=3; g_dyn.reason="garage-preview-obj";
+ } else if(moving||moving2){
    if(!g_dyn.drive_since)g_dyn.drive_since=now;
-   g_dyn.incons_since=0;
+   g_dyn.incons_since=0; g_dyn.last_moving=now;
    if(now-g_dyn.drive_since>=100){g_dyn.context=1;g_dyn.reason="pos-delta-moving";}
+ } else if(inconsistent&&g_dyn.context==1){
+   // 5.2.8: stationary after driving. Frozen velocity is also
+   // what a stopped world car shows; stay latched driving until
+   // preview/shop/menu says otherwise.
+   g_dyn.drive_since=0; g_dyn.incons_since=0;
+   g_dyn.reason="driving-latched-stationary-frozen-velocity";
  } else if(inconsistent){
    if(!g_dyn.incons_since)g_dyn.incons_since=now;
    g_dyn.drive_since=0;
@@ -3449,11 +3571,17 @@ extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
  AcquireSRWLockShared(&g_dyn_lock);
  int ctx=g_dyn.context; bool pos_valid=g_dyn.pos_valid;
  float pos_speed=g_dyn.pos_speed; void* o=g_dyn_obj;
+ ULONGLONG last_moving=g_dyn.last_moving;
  ULONGLONG age=now-(ULONGLONG)g_dyn_tick;
  ReleaseSRWLockShared(&g_dyn_lock);
+ ULONGLONG shop=(ULONGLONG)g_shop_tick;
  if(g_view>=0)out->context=2;
+ // 5.2.8: explicit shop signal ends the driving latch, but only
+ // while it is newer than the last motion -- driving again after
+ // leaving the shop updates last_moving past it and wins back.
+ else if(shop&&now-shop<30000&&shop>last_moving)out->context=3;
  else if(ctx!=0&&age<1500)out->context=ctx;
- else if(g_shop_tick&&now-(ULONGLONG)g_shop_tick<30000)out->context=3;
+ else if(shop&&now-shop<30000)out->context=3;
  else out->context=0;
  if(o&&age<500&&*(void**)o==g_dyn_vt&&out->context==1){
    out->rpm=dyn_f(o,0x6AC)*9.549296f;
@@ -4095,7 +4223,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.7 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.8 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew

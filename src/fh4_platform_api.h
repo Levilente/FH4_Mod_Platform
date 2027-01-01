@@ -1,4 +1,4 @@
-// FH4 Mod Platform API (5.2.7, API version 2).
+// FH4 Mod Platform API (5.2.8, API version 2).
 // Mods are DLLs in fh4-mods/ exporting FH4ModInit(const char* mods_dir)
 // and optionally FH4ModShutdown() (F9 hot reload). Link against the
 // platform import library (dinput8.dll exports below); the platform is
@@ -15,7 +15,7 @@
 extern "C" {
 
 // ---- identity / registry / logging / stage -------------------------------
-const char* FH4PlatformVersion();          // e.g. "5.2.7"
+const char* FH4PlatformVersion();          // e.g. "5.2.8"
 int         FH4PlatformApiVersion();       // 2
 const char* FH4PlatformModsDir();          // absolute fh4-mods path
 void FH4PlatformRegister(const char* name, const char* version);
@@ -494,11 +494,14 @@ int FH4PlatformRegisterIconSet(const char* mod, const char* name, int look,
 
 // Game state for DualSense/effects mods, also published as interface
 // "dualsense.gamestate.v1" (struct FH4GameState, version 1).
-// valid_mask bit0 = context+garage_id. 5.2.7: speed_kmh is
+// valid_mask bit0 = context+garage_id. speed_kmh is
 // position-delta ground speed (magnitude), telemetry bits only
 // while context==1 driving; garage preview (frozen velocity,
 // frozen position) reports context 3, fresh dynamics alone never
 // means driving. Stationary-from-unknown stays context 0.
+// 5.2.8: once driving, stationary stays context 1 (speed ~0)
+// until an explicit garage/shop/menu signal or the preview
+// object; frozen velocity alone never means garage.
 // context: 0 unknown, 1 driving, 2 menu, 3 garage/shop.
 typedef struct FH4GameState {
   unsigned size, seq, valid_mask; int context; int garage_id;
