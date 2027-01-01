@@ -1,4 +1,4 @@
-// FH4 Mod Platform API (5.2.8, API version 2).
+// FH4 Mod Platform API (5.2.12, API version 2).
 // Mods are DLLs in fh4-mods/ exporting FH4ModInit(const char* mods_dir)
 // and optionally FH4ModShutdown() (F9 hot reload). Link against the
 // platform import library (dinput8.dll exports below); the platform is
@@ -15,7 +15,7 @@
 extern "C" {
 
 // ---- identity / registry / logging / stage -------------------------------
-const char* FH4PlatformVersion();          // e.g. "5.2.8"
+const char* FH4PlatformVersion();          // e.g. "5.2.12"
 int         FH4PlatformApiVersion();       // 2
 const char* FH4PlatformModsDir();          // absolute fh4-mods path
 void FH4PlatformRegister(const char* name, const char* version);
@@ -91,13 +91,14 @@ const char* FH4PlatformUpgradeOwnerCol(const char* table);
 // 1 Engine, 2 Platform/Handling, 3 Drivetrain, 4 Tires/Rims,
 // 5 Aero/Appearance, 8 Conversion, 9 Motor. on_stage fires on the
 // game thread when the fitted stage becomes known/changes (not
-// preview; PreviewStage returns -1 until the shop cursor anchor
-// is located). Duplicate id from another mod is rejected; same
+// preview; PreviewStage returns the cursor stage while the shop
+// parts page cursor is on this upgrade, else -1; PreviewSerial
+// increments on every cursor move). Duplicate id from another mod is rejected; same
 // mod re-registering replaces the def and keeps the slot.
 typedef struct FH4UpgradeStage {
     const char* name; const char* description;
     int price;                    // credits, ignored for stage 0
-    const char* icon; const char* icon_large;  // GAME:\...swatchbin or NULL
+    const char* icon; const char* icon_large;  // see icon forms below
 } FH4UpgradeStage;
 typedef void (*FH4UpgradeStageFn)(void* user, int garage_id, int stage);
 typedef struct FH4UpgradeDef {
@@ -112,10 +113,17 @@ typedef struct FH4UpgradeDef {
     int camera_part;              // phase 2, 0 = area default
     int preferred_slot;           // -1 = any
 } FH4UpgradeDef;
+// Icon forms (def + per-stage): NULL = area default / stock
+// (stage 0) / inherit type icon; bare vanilla name shorthand
+// ("turbo_single", "springs_dampers_3") resolves via catalogue;
+// "GAME:\\...swatchbin" verbatim; "file:<fh4-mods rel .swatchbin>"
+// custom artwork copied to mediapc Custom via SetFile (FH4
+// swatchbin acceptance proven only in game). PNG rejected loudly.
 int  FH4PlatformRegisterUpgrade(const char* mod, const FH4UpgradeDef* def);
 int  FH4PlatformUpgradeStage(int handle, int garage_id);  // <=0 = active car
 int  FH4PlatformUpgradeActiveGarage(void);
-int  FH4PlatformUpgradePreviewStage(int handle);          // -1 for now
+int  FH4PlatformUpgradePreviewStage(int handle);          // cursor stage or -1
+long long FH4PlatformUpgradePreviewSerial(void);          // cursor move counter
 void FH4PlatformUpgradeImport(int handle, int garage_id, int ordinal,
                               int stage, unsigned owned_lo);
 

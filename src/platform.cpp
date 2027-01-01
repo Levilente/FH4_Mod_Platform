@@ -339,11 +339,89 @@ static void upg_write_car(int garage,const std::string& id,int fitted,unsigned l
  _snwprintf(buf,128,L"%d,%u,%u",fitted,lo,hi);
  WritePrivateProfileStringW(sec,wid.c_str(),buf,upg_ini().c_str());
  plat_log("upgrade bridge: car.%d %s fitted=%d owned=%08X%08X\n",garage,id.c_str(),fitted,hi,lo); }
+
+// 5.2.12 preview cursor: UpgradeCarParts vt 0x5188D28 slot197
+// (0x1FCBDC0) gets cursor row index on selection change; dataset
+// id column = PartId, page+0x5B8 = PartEnum (dump audit).
+static volatile LONG g_prev_active=0,g_prev_enum=-1,g_prev_partid=-1,g_prev_level=-1;
+static volatile LONG64 g_prev_serial=0; static void* g_prev_page=nullptr;
+static void prev_clear(const char* why,void* page){
+ if(InterlockedExchange(&g_prev_active,0))
+  plat_log("preview clear reason=%s page=%p enum=%ld partid=%ld serial=%lld\n",why,page,(long)g_prev_enum,(long)g_prev_partid,(long long)g_prev_serial);
+ g_prev_enum=-1; g_prev_partid=-1; g_prev_level=-1; g_prev_page=nullptr; }
+// Icon resolution (5.2.12): NULL=area/stock/inherit default,
+// bare name=vanilla shorthand catalogue, GAME:\ verbatim,
+// file:<fh4-mods rel .swatchbin>=mediapc Custom via SetFile.
+extern "C" __declspec(dllexport) int FH4PlatformSetFile(const char*,const char*,const void*,unsigned);
+static std::string icon_area_default(int area,bool large){
+ const char* b=area==2?"Platform_Handling\\platform_handling":area==3?"Drivetrain\\drivetrain":area==4?"Tire_Rims\\tires_rims":area==5?"Aero_Appearance\\aero_appearance":area==8?"Conversion\\conversion":area==9?"Motor_Electric\\motorbattery":"Engine_Power\\engine_power";
+ return std::string("GAME:\\Media\\UI\\Textures\\Data_Bound\\Upgrade_Parts\\")+b+(large?"_LG_Icon.swatchbin":"_Icon.swatchbin"); }
+static std::string icon_derive_large(const std::string& i){
+ size_t p=i.rfind("_Icon.swatchbin"); if(p!=std::string::npos)return i.substr(0,p)+"_LG_Icon.swatchbin";
+ p=i.rfind(".swatchbin"); if(p==std::string::npos)return i;
+ size_t u=i.rfind('_',p); if(u!=std::string::npos&&u+1<p&&isdigit((unsigned char)i[u+1]))
+  return i.substr(0,u)+"_LG"+i.substr(u);
+ return i.substr(0,p)+"_LG.swatchbin"; }
+static const char* icon_folder(const std::string& base){
+ static const struct{const char*b,*f;} cat[]={
+ {"aero_appearance","Aero_Appearance"},{"front_bumper","Aero_Appearance"},{"hood","Aero_Appearance"},{"rear_bumper","Aero_Appearance"},{"rear_wing","Aero_Appearance"},{"side_skirts","Aero_Appearance"},
+ {"conversion","Conversion"},{"conversion_aspiration","Conversion"},{"conversion_body","Conversion"},{"conversion_drivetrain","Conversion"},{"conversion_engine","Conversion"},
+ {"clutch","Drivetrain"},{"diff","Drivetrain"},{"driveline","Drivetrain"},{"drivetrain","Drivetrain"},{"transmission","Drivetrain"},
+ {"camshaft","Engine_Power"},{"centrifugal_supercharger","Engine_Power"},{"displacement","Engine_Power"},{"engine_power","Engine_Power"},{"exhaust","Engine_Power"},{"flywheel","Engine_Power"},{"fuel_system_carburetor","Engine_Power"},{"fuel_system_injection","Engine_Power"},{"ignition_electronic","Engine_Power"},{"intake","Engine_Power"},{"intercooler","Engine_Power"},{"manifold_throttle_body","Engine_Power"},{"oil_cooling_system","Engine_Power"},{"pistons_compression_FI","Engine_Power"},{"pos_dis_supercharger","Engine_Power"},{"restrictor_plate","Engine_Power"},{"turbo_single","Engine_Power"},{"turbo_twin","Engine_Power"},{"valves","Engine_Power"},{"wankel","Engine_Power"},
+ {"motor","Motor_Electric"},{"motorbattery","Motor_Electric"},
+ {"anti_roll_bars_front","Platform_Handling"},{"anti_roll_bars_rear","Platform_Handling"},{"brakes","Platform_Handling"},{"chassis_reinforcement","Platform_Handling"},{"platform_handling","Platform_Handling"},{"springs_dampers","Platform_Handling"},{"weight_reduction","Platform_Handling"},
+ {"rim_size","Tire_Rims"},{"rim_style","Tire_Rims"},{"tire_compound","Tire_Rims"},{"tire_width","Tire_Rims"},{"tires_rims","Tire_Rims"},{"track_width","Tire_Rims"}};
+ for(auto&e:cat)if(base==e.b)return e.f; return nullptr; }
+static std::string icon_resolve(UpgSlot* s,const std::string& raw,bool large,int stage,const std::string& fallback,std::string& src){
+ if(raw.empty()){ src=stage==0?"stock":(fallback.empty()?"default-area":"inherit");
+  if(stage==0)return std::string("GAME:\\Media\\UI\\Textures\\Data_Bound\\Upgrade_Parts\\stock")+(large?"_LG_Icon.swatchbin":"_Icon.swatchbin");
+  if(!fallback.empty())return large?icon_derive_large(fallback):fallback;
+  return icon_area_default(s->area,large); }
+ if(raw.size()>4&&raw.compare(raw.size()-4,4,".png")==0){
+  plat_log("upgrade icon WARNING %s stage=%d PNG not supported, ship .swatchbin: %s (fallback used)\n",s->id.c_str(),stage,raw.c_str());
+  src="png-rejected"; return icon_resolve(s,"",large,stage,fallback,src); }
+ if(raw.rfind("file:",0)==0){ std::string rel=raw.substr(5);
+  if(rel.find("..")!=std::string::npos||rel.size()<11||rel.compare(rel.size()-10,10,".swatchbin")!=0){
+   plat_log("upgrade icon WARNING %s file: rejected (need fh4-mods rel .swatchbin, no ..): %s\n",s->id.c_str(),raw.c_str());
+   src="file-rejected"; return icon_resolve(s,"",large,stage,fallback,src); }
+  std::wstring wp=g_mods_dir+L"\\"+std::wstring(rel.begin(),rel.end());
+  FILE* f=_wfopen(wp.c_str(),L"rb"); std::string data;
+  if(f){ char buf[8192]; size_t n; while((n=fread(buf,1,sizeof buf,f))>0)data.append(buf,n); fclose(f); }
+  if(data.empty()){ plat_log("upgrade icon WARNING %s file: missing/empty fh4-mods\\%s (fallback used)\n",s->id.c_str(),rel.c_str());
+   src="file-missing"; return icon_resolve(s,"",large,stage,fallback,src); }
+  std::string name; for(char c:s->id)name+=(isalnum((unsigned char)c)?c:'_');
+  char stagebuf[32]; _snprintf(stagebuf,sizeof stagebuf,"_%d%s_Icon.swatchbin",stage,large?"_LG":"");
+  std::string med="UI\\Textures\\Data_Bound\\Upgrade_Parts\\Custom\\"+name+stagebuf;
+  unsigned h=2166136261u; for(unsigned char c:data){h^=c;h*=16777619u;}
+  int ok=FH4PlatformSetFile(s->mod.c_str(),med.c_str(),data.data(),(unsigned)data.size());
+  plat_log("upgrade icon file: %s stage=%d fh4-mods\\%s %zu bytes fnv=%08X -> mediapc\\%s setfile=%d (FH4 swatchbin acceptance unproven until in-game)\n",
+   s->id.c_str(),stage,rel.c_str(),data.size(),h,med.c_str(),ok);
+  src="file"; return "GAME:\\Media\\UI\\Textures\\Data_Bound\\Upgrade_Parts\\Custom\\"+name+stagebuf; }
+ if(raw.find('\\')==std::string::npos&&raw.find(':')==std::string::npos){
+  std::string base=raw,suffix="_Icon"; size_t u=raw.rfind('_');
+  if(u!=std::string::npos&&u+1<raw.size()&&isdigit((unsigned char)raw[u+1])&&raw.find_first_not_of("0123456789",u+1)==std::string::npos){
+   base=raw.substr(0,u); suffix=large?"_LG"+raw.substr(u):raw.substr(u); }
+  else if(large)suffix="_LG_Icon";
+  const char* folder=icon_folder(base);
+  if(!folder){ plat_log("upgrade icon WARNING %s unknown shorthand '%s' (area default used)\n",s->id.c_str(),raw.c_str());
+   src="shorthand-unknown"; return icon_area_default(s->area,large); }
+  src="shorthand";
+  return std::string("GAME:\\Media\\UI\\Textures\\Data_Bound\\Upgrade_Parts\\")+folder+"\\"+base+suffix+".swatchbin"; }
+ src="verbatim"; return raw; }
 static void upg_queue_rows(UpgSlot* s){
  char sql[4096];
  FH4PlatformAddSql("CREATE TABLE IF NOT EXISTS List_UpgradeMod (Id INTEGER PRIMARY KEY, Ordinal INT, Slot INT, Level INT, IsStock INT, Price INT)");
- const char* icon=s->icon.empty()?"GAME:\\Media\\UI\\Textures\\Data_Bound\\Upgrade_Parts\\Engine_Power\\engine_power_Icon.swatchbin":s->icon.c_str();
- const char* large=s->icon_large.empty()?icon:s->icon_large.c_str();
+ std::string src_i,src_l;
+ std::string icon_s=icon_resolve(s,s->icon,false,-1,"",src_i);
+ std::string large_s=s->icon_large.empty()?icon_derive_large(icon_s):icon_resolve(s,s->icon_large,true,-1,icon_s,src_l);
+ if(s->icon_large.empty())src_l="derived-lg";
+ const char* icon=icon_s.c_str(); const char* large=large_s.c_str();
+ plat_log("upgrade icon %s type raw='%s' -> %s (%s) large -> %s (%s)\n",s->id.c_str(),s->icon.c_str(),icon,src_i.c_str(),large,src_l.c_str());
+ { static std::map<std::string,std::string> seen;
+   auto it=seen.find(icon_s);
+   if(it!=seen.end()&&it->second!=s->id)
+    plat_log("upgrade icon WARNING %s icon duplicates %s: %s (tiles indistinguishable)\n",s->id.c_str(),it->second.c_str(),icon);
+   else seen[icon_s]=s->id; }
  _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO UpgradeTypes (id,PartEnum,IsException,DisplayOrder,EverymanUpgradeDisplayOrder,Name,Description,IconPath,ImagePath) VALUES (%d,%d,0,%d,%d,'%s','%s','%s','%s')",
    61+s->slot,47+s->slot,100+s->slot,-1,upg_esc(s->name.c_str()).c_str(),
    upg_esc(s->desc.c_str()).c_str(),upg_esc(icon).c_str(),upg_esc(large).c_str());
@@ -352,8 +430,12 @@ static void upg_queue_rows(UpgSlot* s){
    1000+s->slot,s->area,61+s->slot);
  FH4PlatformAddSql(sql);
  for(size_t i=0;i<s->stages.size();i++){
-  const char* si=s->stage_icons[i].empty()?icon:s->stage_icons[i].c_str();
-  const char* sl=s->stage_larges[i].empty()?large:s->stage_larges[i].c_str();
+  std::string ssrc,slsrc;
+  std::string si_s=icon_resolve(s,s->stage_icons[i],false,(int)i,icon_s,ssrc);
+  std::string sl_s=s->stage_larges[i].empty()?icon_derive_large(si_s):icon_resolve(s,s->stage_larges[i],true,(int)i,si_s,slsrc);
+  if(s->stage_larges[i].empty())slsrc="derived-lg";
+  const char* si=si_s.c_str(); const char* sl=sl_s.c_str();
+  plat_log("upgrade icon %s stage=%zu raw='%s' -> %s (%s) large -> %s (%s)\n",s->id.c_str(),i,s->stage_icons[i].c_str(),si,ssrc.c_str(),sl,slsrc.c_str());
   _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO Upgrades (id,TypeId,IsException,Name,Level,SortOrder,Description,IconPath,ImagePath) VALUES (%d,%d,0,'%s',%d,%d,'%s','%s','%s')",
     1000+s->slot*64+(int)i,61+s->slot,upg_esc(s->stage_names[i].c_str()).c_str(),(int)i,(int)i,
     upg_esc(s->stage_descs[i].c_str()).c_str(),upg_esc(si).c_str(),upg_esc(sl).c_str());
@@ -411,7 +493,10 @@ extern "C" __declspec(dllexport) int FH4PlatformUpgradeStage(int handle,int gara
  if(id.empty()||garage_id<=0)return 0;
  int fitted; unsigned lo,hi; upg_read_car(garage_id,id,fitted,lo,hi); return fitted; }
 extern "C" __declspec(dllexport) int FH4PlatformUpgradePreviewStage(int handle){
- (void)handle; return -1; } // phase 2: shop cursor anchor unlocated, honest -1
+ if(!g_prev_active||g_prev_enum!=47+handle)return -1;
+ int stage=(int)g_prev_partid-(11000000+handle*1000);
+ return (stage>=0&&stage<64)?stage:-1; }
+extern "C" __declspec(dllexport) long long FH4PlatformUpgradePreviewSerial(){ return g_prev_serial; }
 extern "C" __declspec(dllexport) void FH4PlatformUpgradeImport(int handle,int garage_id,int ordinal,int stage,unsigned owned_lo){
  AcquireSRWLockShared(&g_upg_lock);
  std::string id; for(auto* x:g_upg_slots) if(x->slot==handle) id=x->id;
@@ -472,6 +557,7 @@ static void upg_note_fit(int garage,long long partid,const char* via){
 // loaner distinction unproven, row hidden at garage 0 unless a
 // visible callback opts in. Callbacks on UI thread.
 extern "C" __declspec(dllexport) void* FH4PlatformMakeLiteral(const wchar_t* text);
+extern "C" __declspec(dllexport) void FH4PlatformStringAddRef(void* o);
 extern "C" __declspec(dllexport) void FH4PlatformStringRelease(void* o);
 typedef float (*FH4TuningGetFn)(void* user,int garage_id);
 typedef void (*FH4TuningSetFn)(void* user,int garage_id,float v);
@@ -536,6 +622,15 @@ static void* tune_make_string(const std::string& text){
  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
  void* lit=FH4PlatformMakeLiteral(widen(text).c_str());
  if(!lit)return nullptr;
+ // 5.2.9 use-after-free fix: MakeLiteral returns refcount 0 (the
+ // vanilla addref is missing from its contract; popup callers add
+ // their own compensating addrefs, so the contract itself stays
+ // unchanged in this build). Balance here: addref 0->1, convert
+ // addrefs the source 1->2, our release below 2->1, and the
+ // converted string keeps the literal alive at +0x30. Releasing
+ // the 0-refcount literal freed the buffer and tuning labels
+ // rendered as garbage ("Root"/boxes).
+ FH4PlatformStringAddRef(lit);
  void* conv=nullptr;
  typedef void* (*ConvertFn)(void**,void**);
  ((ConvertFn)(base+0x3AACCF0))(&conv,&lit);
@@ -1105,7 +1200,12 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
       // enum's ini fitted PartId; ensure owned rows exist first.
       if(sql_contains(s,"InBasket")&&sql_contains(s,"PartEnum")){
         long long en=upg_parse_enum(s);
-        if(en>=47&&en<47+512){ int slot=(int)en-47; InterlockedExchange64(&g_shop_tick,(LONG64)GetTickCount64()); InterlockedIncrement(&g_ui_event_seq);
+        // 5.2.12: stamp shop presence on ANY upgrade-shop part
+        // query, not only custom enums: GetGameState uses it to
+        // tell a real shop (ctx=3) from free-roam stationary,
+        // where the preview object also ticks (see below).
+        InterlockedExchange64(&g_shop_tick,(LONG64)GetTickCount64());
+        if(en>=47&&en<47+512){ int slot=(int)en-47; InterlockedIncrement(&g_ui_event_seq);
           long long garage=upg_parse_garage(s);
           if(garage>0){ upg_set_active_garage((int)garage,"shop-query");
             upg_ensure_owned(self,(int)garage,slot); }
@@ -1783,7 +1883,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.8 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.12 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1994,7 +2094,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.8\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.12\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -2041,9 +2141,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.8")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.8",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.8\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.12")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.12",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.12\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -2081,7 +2181,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.8 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.12 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -3054,7 +3154,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.8"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.12"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -3419,11 +3519,25 @@ static volatile LONG g_view=-1;
 // garage -- the velocity vector freezes at its last value when
 // stationary in the world too (24.38 m/s pinned, scalar1880=0,
 // log 2027-01-01), so frozen velocity alone is not a garage
-// signal. Latched driving ends only on an explicit signal: the
-// garage preview object (pos ~(0,-1130,0)), a shop query newer
-// than the last motion, or the own Mods page (ctx=2). The
-// inconsistent-frozen-velocity -> ctx=3 path now applies only
-// from unknown, i.e. never drove on this object.
+// signal. The inconsistent-frozen-velocity -> ctx=3 path applies
+// only from unknown, i.e. never drove on this object.
+// 5.2.10: the preview object (pos ~(0,-1130,0), simulated in the
+// garage AND in the pause menu / alt-tab, log 2027-01-01) must
+// never steal the player latch. Before, stale-latch promotion
+// latched the preview obj, ctx became 3, and on return to the
+// world the real player obj re-promoted with a fresh sampler
+// (ctx=0), where stationary inconsistent velocity pinned ctx=3
+// forever -- Airride lowering/auto-raise (speed valid only at
+// ctx=1) never worked again until the car moved. Now a
+// preview-position obj is rejected as a promotion candidate and
+// only stamps g_preview_seen; GetGameState reports ctx=3 while
+// that stamp is fresh (<1s) and the player is not moving, but
+// the driving latch and last_moving survive underneath, so
+// leaving pause/garage stationary reports ctx=1 again. The shop
+// tick likewise no longer overrides a fresh latch, only fills
+// in ctx=3 when there is no fresh latch at all. Re-promoting a
+// previously latched obj restores its saved context/last_moving
+// instead of a fresh sampler.
 struct FH4GameState{ unsigned size,seq,valid_mask; int context;
  int garage_id; float rpm,speed_kmh,throttle,brake,clutch,steering;
  int gear; float wheel_slip[4]; int surface[4]; int collision;
@@ -3446,6 +3560,31 @@ struct DynSampler{
  ULONGLONG drive_since=0,incons_since=0,last_moving=0;
 };
 static DynSampler g_dyn;
+// 5.2.10 preview stamp + saved latches (see latch comment above).
+// g_preview_seen is written lock-free from dyn_slot437/dyn_sample;
+// g_dyn_saved is only touched under g_dyn_lock at promotion time.
+static volatile ULONGLONG g_preview_seen=0;
+static volatile LONG g_preview_active=0;
+static volatile LONG g_gs_last_key=-1;
+static volatile ULONGLONG g_gs_last_log=0;
+struct DynLatchSave{ void* obj=nullptr; int context=0; ULONGLONG last_moving=0; };
+static DynLatchSave g_dyn_saved[4]; static int g_dyn_saved_next=0;
+static bool dyn_is_preview_pos(const float pos[3]){
+ return fabsf(pos[0])<5.0f&&pos[1]<-1000.0f&&fabsf(pos[2])<5.0f; }
+// Stamp preview presence; log the rejection verdict only on the
+// transition into preview-present (gap >1s), never per call.
+static void dyn_note_preview(void* obj,ULONGLONG now,const float pos[3]){
+ ULONGLONG old=(ULONGLONG)InterlockedExchange64(
+   (volatile LONG64*)&g_preview_seen,(LONG64)now);
+ if(!old||now-old>1000){ InterlockedExchange(&g_preview_active,1);
+  plat_log("telemetry: preview obj rejected obj=%p pos40=(%.1f,%.1f,%.1f) player latch kept obj=%p ctx=%d\n",
+   obj,pos[0],pos[1],pos[2],g_dyn_obj,g_dyn.context); } }
+static void dyn_save_latch_locked(){
+ if(!g_dyn_obj)return;
+ for(auto& s:g_dyn_saved) if(s.obj==g_dyn_obj){
+   s.context=g_dyn.context; s.last_moving=g_dyn.last_moving; return; }
+ DynLatchSave& s=g_dyn_saved[g_dyn_saved_next++&3];
+ s.obj=g_dyn_obj; s.context=g_dyn.context; s.last_moving=g_dyn.last_moving; }
 static float dyn_f(void* o,unsigned off){ return *(float*)((char*)o+off); }
 static void dyn_log_locked(ULONGLONG now,bool force){
  if(!force&&now-g_dyn.last_log<2000)return;
@@ -3473,6 +3612,22 @@ static void dyn_sample(void* obj,ULONGLONG now){
  memcpy(g_dyn.vel,vel,sizeof vel); memcpy(g_dyn.pos,pos,sizeof pos);
  g_dyn.vel_mag=sqrtf(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2]);
  g_dyn.scalar1880=dyn_f(obj,0x1880);
+ // 5.2.10: latched obj itself at preview position (garage/pause
+ // preview reusing it). Stamp preview presence for GetGameState
+ // ctx=3, invalidate the pos-delta anchor for the teleport, but
+ // keep context/last_moving/drive_since: the latch must survive
+ // so returning to the world stationary is ctx=1 again. Return
+ // before vel-ring/anchor updates so preview frozen velocity
+ // does not pollute the sampler.
+ if(dyn_is_preview_pos(pos)){
+   g_dyn.anchor_valid=false; g_dyn.pos_valid=false; g_dyn.incons_since=0;
+   dyn_note_preview(obj,now,pos);
+   ReleaseSRWLockExclusive(&g_dyn_lock); return; }
+ if(g_preview_active&&now-(ULONGLONG)g_preview_seen>1000){
+   InterlockedExchange(&g_preview_active,0);
+   plat_log("telemetry: preview gone, player latch kept obj=%p ctx=%d reason=%s last_moving_age=%llums\n",
+    obj,g_dyn.context,g_dyn.reason,
+    (unsigned long long)(g_dyn.last_moving?now-g_dyn.last_moving:999999)); }
  if(g_dyn.have_vel&&(fabsf(vel[0]-g_dyn.prev_vel[0])>1e-5f||
     fabsf(vel[1]-g_dyn.prev_vel[1])>1e-5f||fabsf(vel[2]-g_dyn.prev_vel[2])>1e-5f)){
    g_dyn.vel_ring[g_dyn.vel_head++&127]=now; g_dyn.last_vel_change=now; }
@@ -3503,23 +3658,18 @@ static void dyn_sample(void* obj,ULONGLONG now){
  bool moving2=g_dyn.pos_valid&&vel_live&&g_dyn.pos_speed>0.25f;
  bool inconsistent=g_dyn.pos_valid&&g_dyn.vel_mag>2.0f&&
    g_dyn.pos_speed<0.25f&&!vel_live;
- // Garage preview object sits at ~(0,-1130,0) (log 2027-01-01);
- // no drivable position is anywhere near it. Explicit signal:
- // ends the driving latch immediately, pos_valid not required
- // (the teleport into preview invalidates the pos-delta anchor).
- bool preview=fabsf(pos[0])<5.0f&&pos[1]<-1000.0f&&fabsf(pos[2])<5.0f;
+ // Preview position is handled above (stamp only, latch kept);
+ // sampler context here is purely the player obj's own state.
  int old=g_dyn.context;
- if(preview){
-   g_dyn.drive_since=0; g_dyn.incons_since=0;
-   g_dyn.context=3; g_dyn.reason="garage-preview-obj";
- } else if(moving||moving2){
+ if(moving||moving2){
    if(!g_dyn.drive_since)g_dyn.drive_since=now;
    g_dyn.incons_since=0; g_dyn.last_moving=now;
    if(now-g_dyn.drive_since>=100){g_dyn.context=1;g_dyn.reason="pos-delta-moving";}
  } else if(inconsistent&&g_dyn.context==1){
    // 5.2.8: stationary after driving. Frozen velocity is also
-   // what a stopped world car shows; stay latched driving until
-   // preview/shop/menu says otherwise.
+   // what a stopped world car shows; stay latched driving.
+   // 5.2.10: preview/shop only mask this at GetGameState level
+   // while actually present, they no longer clear the latch.
    g_dyn.drive_since=0; g_dyn.incons_since=0;
    g_dyn.reason="driving-latched-stationary-frozen-velocity";
  } else if(inconsistent){
@@ -3540,17 +3690,45 @@ static unsigned char dyn_slot437(void* self){
       if(obj==g_dyn_obj){ g_dyn_tick=now;
         if(now-g_dyn.last_sample>=10)dyn_sample(obj,now);
       } else {
+        // 5.2.10: a preview-position obj (garage/pause-menu sim)
+        // is never a promotion candidate, however stale the
+        // player latch is, and never resets latch/context. It
+        // only stamps preview presence for GetGameState ctx=3.
+        // Checked on every non-latched call (3 float reads, no
+        // log except the transition verdict in dyn_note_preview)
+        // so preview_seen stays fresh even while the player obj
+        // keeps ticking in the garage.
+        float pos[3]={dyn_f(obj,0x40),dyn_f(obj,0x44),dyn_f(obj,0x48)};
+        if(dyn_is_preview_pos(pos)){ dyn_note_preview(obj,now,pos); }
+        else {
         // Player lock: promote only on dominant consecutive hits
         // or stale latch; AI/traffic interleaves, player dominates.
         AcquireSRWLockExclusive(&g_dyn_lock);
         if(obj==g_dyn.cand)g_dyn.cand_hits++; else{g_dyn.cand=obj;g_dyn.cand_hits=1;}
         bool stale=!g_dyn_obj||now-(ULONGLONG)g_dyn_tick>500;
         if(g_dyn.cand_hits>=16||stale){
+          int hits=g_dyn.cand_hits; void* prev_obj=g_dyn_obj;
+          dyn_save_latch_locked();
+          // Same obj as a previously latched one (car switch
+          // back, or displaced then stale again): restore its
+          // context/last_moving, do not restart from ctx=0
+          // where stationary frozen velocity would pin ctx=3.
+          // Sampler mechanics (anchor/pos_valid/drive_since)
+          // still start fresh; anchor_tick would be stale.
+          bool restored=false; int restored_ctx=0; ULONGLONG restored_lm=0;
+          for(auto& s:g_dyn_saved) if(s.obj==obj){
+            restored=true; restored_ctx=s.context; restored_lm=s.last_moving; break; }
           g_dyn_obj=obj; g_dyn_tick=now;
           DynSampler fresh; g_dyn=fresh;
-          plat_log("telemetry: player dyn obj=%p promoted hits=%d stale=%d\n",obj,g_dyn.cand_hits,stale?1:0);
+          if(restored){ g_dyn.context=restored_ctx; g_dyn.last_moving=restored_lm;
+            g_dyn.reason=restored_ctx==1?"latch-restored-same-obj":
+                         restored_ctx==3?"latch-restored-same-obj-garage":"unknown"; }
+          plat_log("telemetry: player dyn obj=%p promoted hits=%d stale=%d prev_obj=%p restored=%d ctx=%d last_moving_age=%llums\n",
+           obj,hits,stale?1:0,prev_obj,restored?1:0,g_dyn.context,
+           (unsigned long long)(g_dyn.last_moving?now-g_dyn.last_moving:999999));
         }
         ReleaseSRWLockExclusive(&g_dyn_lock);
+        }
       } } }
   typedef unsigned char(*Fn)(void*); return ((Fn)g_dyn_orig437)(self); }
 static void install_telemetry_hook(){
@@ -3575,14 +3753,55 @@ extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
  ULONGLONG age=now-(ULONGLONG)g_dyn_tick;
  ReleaseSRWLockShared(&g_dyn_lock);
  ULONGLONG shop=(ULONGLONG)g_shop_tick;
- if(g_view>=0)out->context=2;
- // 5.2.8: explicit shop signal ends the driving latch, but only
- // while it is newer than the last motion -- driving again after
- // leaving the shop updates last_moving past it and wins back.
- else if(shop&&now-shop<30000&&shop>last_moving)out->context=3;
- else if(ctx!=0&&age<1500)out->context=ctx;
- else if(shop&&now-shop<30000)out->context=3;
+ ULONGLONG preview=(ULONGLONG)g_preview_seen;
+ bool preview_fresh=preview&&now-preview<1000;
+ bool moving_recent=last_moving&&now-last_moving<1000;
+ // 5.2.10 context resolution, semantics unchanged (0 unknown,
+ // 1 driving, 2 menu, 3 garage/shop; speed only at ctx=1):
+ // fresh preview presence masks the latch as ctx=3 while the
+ // garage/pause preview is actually up and the player is not
+ // moving in the world; the latch underneath is untouched, so
+ // preview gone + latch ctx=1 reports ctx=1 even stationary.
+ // The 30s shop tick no longer overrides a fresh latch (it
+ // pinned a stationary world car to ctx=3 after pause/shop);
+ // it only fills ctx=3 when no fresh latch exists and the
+ // player obj is not ticking, newer than the last motion.
+ int source=0; // 0 unknown 1 latch 2 view 3 preview 4 shop
+ // 5.2.12: preview-fresh masking overcorrected. The preview
+ // object ticks continuously while stationary in free roam too
+ // (log 2027-01-01 18:11-18:12: gamestate flickered ctx=3
+ // preview-fresh / ctx=1 latch at the same driveway position,
+ // every L3 toggle landed in a ctx=3 window and was refused
+ // context-not-driving, while lowering only succeeded in the
+ // ctx=1 windows near the house -- read by the user as "only
+ // lowers in the garage, not while driving"). Preview presence
+ // alone is therefore NOT a garage signal. It masks only when
+ // there is no fresh driving latch (pause/alt-tab: player dyn
+ // goes stale; never drove: latch ctx!=1). A real upgrade shop
+ // is told apart by the shop-query stamp (any enum, above):
+ // shop stamp fresh, no motion since it, preview fresh -> ctx=3.
+ // Driving away updates last_moving past the stamp and ctx=1
+ // returns immediately; sitting in the shop without a query for
+ // >5s falls back to the latch (logged, harmless visual only).
+ bool shop_fresh=shop&&now-shop<5000&&shop>last_moving;
+ if(g_view>=0){ out->context=2; source=2; }
+ else if(shop_fresh&&preview_fresh&&!moving_recent){ out->context=3; source=4; }
+ else if(preview_fresh&&!(ctx==1&&age<500)){ out->context=3; source=3; }
+ else if(ctx!=0&&age<1500){ out->context=ctx; source=1; }
+ else if(shop&&now-shop<30000&&shop>last_moving&&age>=1500){ out->context=3; source=4; }
  else out->context=0;
+ // Verdict log on context/source transition only, rate-limited
+ // to 1/s so preview flicker at the 1s edge cannot spam.
+ int key=out->context*10+source;
+ if(InterlockedExchange(&g_gs_last_key,key)!=key&&
+    now-(ULONGLONG)g_gs_last_log>=1000){ g_gs_last_log=now;
+  static const char* src_name[]={"unknown","latch","view","preview-fresh","shop-fallback"};
+  plat_log("telemetry: gamestate ctx=%d source=%s latch_ctx=%d dyn_age=%llums preview_age=%llums shop_age=%llums last_moving_age=%llums\n",
+   out->context,src_name[source],ctx,
+   (unsigned long long)(age>999999?999999:age),
+   (unsigned long long)(preview?now-preview:999999),
+   (unsigned long long)(shop?now-shop:999999),
+   (unsigned long long)(last_moving?now-last_moving:999999)); }
  if(o&&age<500&&*(void**)o==g_dyn_vt&&out->context==1){
    out->rpm=dyn_f(o,0x6AC)*9.549296f;
    out->throttle=dyn_f(o,0x1D70); out->brake=dyn_f(o,0x1D74);
@@ -4218,12 +4437,62 @@ static void h_installed(void* p,void*){handler_common(p,0);}
 static void h_updates(void* p,void*){handler_common(p,1);}
 static void h_about(void* p,void*){handler_common(p,2);}
 static void h_all(void* p,void*){handler_common(p,3);}
+
+// 5.2.12 preview cursor detours (dump audit, see prev state above)
+typedef void (*PrevFn)(void*,int); typedef void (*PageFn)(void*);
+static PrevFn g_prev_orig197=nullptr; static PageFn g_prev_orig176=nullptr,g_prev_orig177=nullptr,g_prev_orig178=nullptr;
+struct PrevStr{ char buf[16]; unsigned long long size,cap; };
+static int prev_ds_int(void* ds,int row,const char* col){
+ PrevStr st{}; size_t n=strlen(col); memcpy(st.buf,col,n+1); st.size=n; st.cap=15;
+ void** vt=*(void***)ds; typedef int (*GetIntFn)(void*,int,PrevStr*,int);
+ return ((GetIntFn)vt[21])(ds,row,&st,0); }
+static void prev_slot197(void* page,int index){
+ if(page&&!IsBadReadPtr(page,0x618)){
+  int en=*(int*)((char*)page+0x5B8); int area=*(int*)((char*)page+0x590);
+  void* coll=*(void**)((char*)page+0x3F0);
+  void* ds=(coll&&!IsBadReadPtr(coll,0xC0))?*(void**)((char*)coll+0xB8):nullptr;
+  int count=-1,partid=-1,level=-1,inb=-1,status=-1;
+  if(ds&&!IsBadReadPtr(ds,0x160)){ void** vt=*(void***)ds;
+   typedef int (*CountFn)(void*); count=((CountFn)vt[42])(ds);
+   if(index>=0&&index<count){ partid=prev_ds_int(ds,index,"id");
+    level=prev_ds_int(ds,index,"Level"); inb=prev_ds_int(ds,index,"InBasket");
+    status=prev_ds_int(ds,index,"Status"); } }
+  if(index<0||count<0||index>=count){ prev_clear("index-oob/no-dataset",page);
+   plat_log("preview slot197 page=%p enum=%d area=%d index=%d/%d CLEAR (oob or no dataset)\n",page,en,area,index,count); }
+  else { bool changed=!g_prev_active||g_prev_enum!=en||g_prev_partid!=partid||g_prev_page!=page;
+   g_prev_page=page; g_prev_enum=en; g_prev_partid=partid; g_prev_level=level;
+   InterlockedExchange(&g_prev_active,1); InterlockedIncrement64(&g_prev_serial);
+   InterlockedIncrement(&g_ui_event_seq);
+   InterlockedExchange64(&g_shop_tick,(LONG64)GetTickCount64());
+   if(changed||en>=47)
+    plat_log("preview slot197 page=%p enum=%d area=%d index=%d/%d partid=%d level=%d inbasket=%d status=%d serial=%lld\n",
+     page,en,area,index,count,partid,level,inb,status,(long long)g_prev_serial);
+   if(en>=47&&level>=0&&partid-(11000000+(en-47)*1000)!=level)
+    plat_log("preview WARNING enum=%d partid=%d level=%d stage mismatch (partid trusted)\n",en,partid,level); } }
+ if(g_prev_orig197)g_prev_orig197(page,index); }
+static void prev_slot176(void* page){ plat_log("preview parts slot176 page=%p active=%ld enum=%ld\n",page,(long)g_prev_active,(long)g_prev_enum);
+ if(g_prev_orig176)g_prev_orig176(page); }
+static void prev_slot177(void* page){ if(g_prev_orig177)g_prev_orig177(page); }
+static void prev_slot178(void* page){ plat_log("preview parts slot178 page=%p active=%ld enum=%ld (clearing)\n",page,(long)g_prev_active,(long)g_prev_enum);
+ if(g_prev_page==page)prev_clear("parts-slot178",page);
+ if(g_prev_orig178)g_prev_orig178(page); }
+static void install_preview_hook(){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ void** vt=(void**)(base+0x5188D28);
+ struct Want{int slot;unsigned rva;}; Want wants[]={{197,0x1FCBDC0},{176,0x1FC65F0},{177,0x1FCD2C0},{178,0x1FCCAB0}};
+ for(auto&w:wants)if(vt[w.slot]!=(void*)(base+w.rva)){
+  plat_log("preview hook REFUSED slot%d orig=%p expected base+0x%X (unknown build, PreviewStage stays -1)\n",w.slot,vt[w.slot],w.rva); return; }
+ g_prev_orig197=(PrevFn)FH4PlatformHookVtableSlot(0x5188D28,197,(void*)prev_slot197);
+ g_prev_orig176=(PageFn)FH4PlatformHookVtableSlot(0x5188D28,176,(void*)prev_slot176);
+ g_prev_orig177=(PageFn)FH4PlatformHookVtableSlot(0x5188D28,177,(void*)prev_slot177);
+ g_prev_orig178=(PageFn)FH4PlatformHookVtableSlot(0x5188D28,178,(void*)prev_slot178);
+ plat_log("preview hook installed UpgradeCarParts vt=0x5188D28 slots197/176/177/178 orig197=%p\n",(void*)g_prev_orig197); }
 // Early binding thread: command descriptors + HUD page hooks installed
 // immediately, before the pause page can cache vanilla commands.
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.8 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.12 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
@@ -4232,6 +4501,7 @@ static DWORD WINAPI early_bind_thread(LPVOID){
  g_orig182=(Slot182Fn)FH4PlatformHookVtableSlot(0x508C950,182,(void*)slot182);
  g_orig177=(Slot177Fn)FH4PlatformHookVtableSlot(0x508C950,177,(void*)slot177);
  g_orig_invoke=(InvokeFn)FH4PlatformHookVtableSlot(0x5045C00,2,(void*)platform_invoke_hook);
+ install_preview_hook();
  // telemetry slot437 deliberately NOT here: see install_telemetry_hook
  mclg("early binding installed: 4 command descriptors + HUD page slots 176/182 orig176=%p orig182=%p\n",
    (void*)g_orig176,(void*)g_orig182);

@@ -277,3 +277,24 @@ RemoveAt, presence verified by element scan, reentrancy
 guard for CollectionChanged re-entering the Options getter.
 Unproven in game until tested: row renders/selects, value
 setter round-trip.
+
+## 5.2.12 preview cursor + icon API (2027-01-01)
+PreviewStage anchor (dump audit): UpgradeCarParts vt 0x5188D28
+slot197 0x1FCBDC0 receives cursor row index on selection change
+(SelectedItem handler 0x1FCBB90); dataset id column = PartId,
+page+0x5B8 = PartEnum, collection page+0x3F0 dataset +0xB8,
+dataset vt[21] GetInt / vt[42] RowCount. Platform hooks
+197/176/177/178 with orig-RVA build guard (refuse on mismatch),
+stores enum/partid/level, PreviewStage(handle) returns cursor
+stage for enum 47+handle else -1, PreviewSerial increments per
+cursor move, slot178 clears. Slot176/177/178 semantics logged
+first build. Unproven in game until tested.
+Icons: NULL = area default/stock/inherit (was engine icon for
+every area), bare vanilla shorthand catalogue ("turbo_single",
+"springs_dampers_3"), GAME:\ verbatim, file:<fh4-mods rel
+.swatchbin> custom artwork copied via SetFile to mediapc
+UI\Textures\Data_Bound\Upgrade_Parts\Custom\<id>_<stage>_Icon
+.swatchbin with size/FNV log; PNG rejected loudly; duplicate
+icon warning. Stock stage part-list icon is hard-forced vanilla
+stock_Icon by shop SQL CASE. FH4 swatchbin format acceptance
+(FH3 BC7/Durango tiling) unproven until Airride icon test.
