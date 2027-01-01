@@ -185,3 +185,10 @@ basket IN-list literals), log every shop query with
 enum/garage/fitted/owned, and fire on_stage once per
 slot+garage+stage on shop confirm so mods apply the fitted
 stage after restart.
+
+Stock-stage addendum: the fitted literal in the shop query is
+the vanilla WheelStyle partset id, not a custom PartId, so a
+custom-only rewrite check never fired and even the stock stage
+showed owned-but-not-installed, unlike untouched vanilla.
+The rewrite now replaces any numeric fitted literal with the
+ini fitted PartId (stage 0 = stock id) for custom enums.

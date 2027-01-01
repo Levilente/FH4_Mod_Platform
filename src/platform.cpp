@@ -817,7 +817,11 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
              if(q<mod.size()&&mod[q]=='='){ q++; while(q<mod.size()&&mod[q]==' ')q++;
               size_t e=q; while(e<mod.size()&&isdigit((unsigned char)mod[e]))e++;
               if(e>q){ long long v=strtoll(mod.c_str()+q,nullptr,10);
-               if(upg_is_custom(v)&&v!=fitid){ char b[32];
+               // 5.2.3b: fitted literal is the vanilla WheelStyle
+               // partset id (stock), NOT a custom PartId, so the
+               // old custom-only check never rewrote: stock (and
+               // any fitted stage) showed owned, never installed.
+               if(v!=fitid){ char b[32];
                  _snprintf(b,sizeof b,"%lld",fitid);
                  mod.replace(q,e-q,b); changed=true; } } }
              pos+=16; }
