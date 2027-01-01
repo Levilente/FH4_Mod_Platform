@@ -141,3 +141,31 @@ mentioning View_UpgradeTypes. EverymanUpgradeDisplayOrder now
 -1 (vanilla Engine pattern). CREATE VIEW statements now logged
 EXEC-FULL. Unit-label, DualSense prep and header extern "C"
 fixes from 5.2.0 are included in 5.2.1.
+
+## 5.2.2 purchase/fit/null-car fix (2027-01-01 test)
+
+Log proof: no PurchasedParts INSERT, no charge; fitted UPDATE
+`WheelStyle=11000003` (partset alias slot), ini fitted only via
+that update. Vanilla PurchaseSinglePart clamps enum>44 to
+MotorParts and price-looks-up List_UpgradeMotorParts by PartId
+(0 rows = silent false); basket fit writes WheelStyle partset
+slot + MotorParts column. FH3 solved the same class by
+setter-drop, self-purchase, fitted-SQL no-op and repair_save;
+FH4 cannot patch code (Arxan), so 5.2.2 does the exec-detour
+equivalent: seed List_UpgradeMotorParts rows (price lookup
+passes, vanilla charges + inserts PurchasedParts enum 47+ +
+PartsValue), neutralize any `Col=<custom PartId>` assignment
+in Career_Garage UPDATEs to `Col=Col` while recording fit in
+ini/on_stage, ensure-owned PurchasedParts rows before shop
+queries, rewrite shop fitted comparison to the ini fitted id
+(no cross-slot talk), and repair already-poisoned saves on
+first Career_Garage SQL (fitted columns custom -> CarId*1000
+stock, MotorParts=-1, alias PurchasedParts enum<47 deleted,
+legit enum>=47 kept). PI stays neutral (MotorParts seed
+MassDiff 0, TorqueScale 1). Honest limit: in-memory partset
+WheelStyle slot is still written by preview/basket code with
+no vtable route found yet; DB is clean so exit/reload rebuilds
+stock wheels, and shop display no longer reads that slot.
+DualSense game state: FH4PlatformGetGameState /
+dualsense.gamestate.v1, context+garage proven, telemetry -1
+with valid_mask clear until player-car anchor proven.

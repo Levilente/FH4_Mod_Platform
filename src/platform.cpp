@@ -300,6 +300,7 @@ struct UpgSlot{ std::string id,mod,name,desc,icon,icon_large; int area=2,slot=-1
 static std::vector<UpgSlot*> g_upg_slots;
 static SRWLOCK g_upg_lock=SRWLOCK_INIT;
 static volatile LONG g_upg_active_garage=0;
+static volatile LONG64 g_shop_tick=0; static volatile LONG g_ui_event_seq=0;
 static std::wstring upg_ini(){ return g_mods_dir+L"\\platform-upgrades.ini"; }
 static std::string upg_esc(const char* t){ std::string o; for(const char* p=t?t:"";*p;p++){ if(*p=='\'')o+="''"; else o+=*p; } return o; }
 static int upg_alloc_slot(const char* id,int preferred){
@@ -351,6 +352,12 @@ static void upg_queue_rows(UpgSlot* s){
   FH4PlatformAddSql(sql);
   _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO List_UpgradeMod (Id,Ordinal,Slot,Level,IsStock,Price) VALUES (%d,0,%d,%d,%d,%d)",
     11000000+s->slot*1000+(int)i,s->slot,(int)i,i==0?1:0,i==0?0:s->stages[i].price);
+  FH4PlatformAddSql(sql);
+  // 5.2.2: PurchaseSinglePart clamps enum>44 to MotorParts and
+  // price-looks-up List_UpgradeMotorParts by PartId; without this
+  // row vanilla purchase returns false (no charge/owned/fit).
+  _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO List_UpgradeMotorParts (Id,MotorID,Level,IsStock,ManufacturerID,MassDiff,WeightDistDiff,Price,TorqueScale) VALUES (%d,-1,%d,%d,-1,0,0,%d,1)",
+    11000000+s->slot*1000+(int)i,(int)i,i==0?1:0,i==0?0:s->stages[i].price);
   FH4PlatformAddSql(sql);
  }
  plat_log("upgrade bridge: queued DB rows slot=%d id=%s area=%d stages=%zu\n",
@@ -643,6 +650,55 @@ extern "C" __declspec(dllexport) int FH4PlatformAddTuningRow(const char* mod,con
    mod,def->key,page.c_str(),r->band.c_str(),r->row.c_str(),r->unit.c_str(),
    def->min,def->max,def->step);
  return 1; }
+
+// 5.2.2 bridge containment (FH3 repair_save/setter-drop equivalent
+// via exec detour; FH4 code patching is Arxan-blocked):
+// custom enum aliases WheelStyle partset slot + MotorParts column.
+static bool upg_is_custom(long long v){return v>=11000000&&v<11000000+512*1000;}
+static volatile LONG g_upg_repair_done=0;
+static void upg_repair_save(void* self){
+ if(InterlockedCompareExchange(&g_upg_repair_done,1,0)!=0)return;
+ static unsigned char buf[65536];
+ const char* cols[]={"Engine","Drivetrain","CarBody","Motor","Brakes","SpringDamper","AntiSwayFront","AntiSwayRear","TireCompound","RearWing","RimSizeFront","RimSizeRear","Camshaft","Valves","Displacement","PistonsCompression","FuelSystem","Ignition","Exhaust","Intake","Flywheel","Manifold","RestrictorPlate","OilCooling","SingleTurbo","TwinTurbo","QuadTurbo","SuperchargerCSC","SuperchargerDSC","Intercooler","Clutch","Transmission","Driveline","Differential","FrontBumper","RearBumper","Hood","SideSkirts","TireWidthFront","TireWidthRear","WeightReduction","ChassisStiffness","TrackSpacingFront","TrackSpacingRear","TireBrand","WheelStyle"};
+ for(auto col:cols){ char q[512];
+  _snprintf(q,sizeof q,"UPDATE Profile0_Career_Garage SET %s=CarId*1000 WHERE %s BETWEEN 11000000 AND 11511999",col,col);
+  memset(buf,0,sizeof buf); g_orig_exec(self,buf,(void*)q,nullptr); }
+ const char* qs[]={
+  "UPDATE Profile0_Career_Garage SET MotorParts=-1 WHERE MotorParts BETWEEN 11000000 AND 11511999",
+  "DELETE FROM Profile0_Career_PurchasedParts WHERE PartEnum<47 AND PartId BETWEEN 11000000 AND 11511999"};
+ for(auto q:qs){ memset(buf,0,sizeof buf); g_orig_exec(self,buf,(void*)q,nullptr); }
+ plat_log("upgrade bridge: save repair done (custom PartId in fitted columns -> stock CarId*1000, MotorParts=-1, alias PurchasedParts deleted, enum>=47 kept)\n"); }
+static long long upg_parse_after(const char* s,const char* key){
+ const char* p=strstr(s,key); if(!p)return -1; p+=strlen(key);
+ while(*p==' '||*p=='=')p++; return strtoll(p,nullptr,10); }
+// Neutralize Col=<custom> assignments in a garage UPDATE, record fit.
+static std::string upg_neutralize_garage(const char* s,bool& changed){
+ changed=false; std::string o; long long garage=upg_parse_after(s,"WHERE Id");
+ for(const char* p=s;*p;){
+  if(isalpha((unsigned char)*p)||*p=='_'){ const char* a=p;
+   while(isalnum((unsigned char)*p)||*p=='_')p++;
+   std::string col(a,p); const char* q=p; while(*q==' ')q++;
+   if(*q=='='){ const char* r=q+1; while(*r==' ')r++;
+    if(isdigit((unsigned char)*r)){ long long v=strtoll(r,nullptr,10);
+     if(upg_is_custom(v)){ o+=col+"="+col; changed=true;
+      plat_log("upgrade bridge: neutralized %s=%lld garage=%lld (fit recorded in ini, column untouched)\n",col.c_str(),v,garage);
+      if(garage>0)upg_note_fit((int)garage,v,"garage-fitted-update-neutralized");
+      p=r; while(isdigit((unsigned char)*p))p++; continue; } } }
+   o+=col; continue; }
+  o+=*p++; }
+ return o; }
+static void upg_ensure_owned(void* self,int garage,int slot){
+ AcquireSRWLockShared(&g_upg_lock); std::string id; int stages=0;
+ for(auto* x:g_upg_slots)if(x->slot==slot){id=x->id;stages=(int)x->stages.size();}
+ ReleaseSRWLockShared(&g_upg_lock); if(id.empty()||garage<=0)return;
+ int fitted; unsigned lo,hi; upg_read_car(garage,id,fitted,lo,hi);
+ if(fitted<32)lo|=(1u<<fitted); else if(fitted<64)hi|=(1u<<(fitted-32));
+ static unsigned char buf[65536];
+ for(int st=0;st<stages;st++){ bool owned=st<32?(lo>>st&1):(hi>>(st-32)&1);
+  if(!owned)continue; char q[512];
+  _snprintf(q,sizeof q,"INSERT INTO Profile0_Career_PurchasedParts (GarageId,PartEnum,PartId,ManufacturerId,PricePaid) SELECT %d,%d,%d,-1,0 WHERE NOT EXISTS (SELECT 1 FROM Profile0_Career_PurchasedParts WHERE GarageId=%d AND PartEnum=%d AND PartId=%d)",
+   garage,47+slot,11000000+slot*1000+st,garage,47+slot,11000000+slot*1000+st);
+  memset(buf,0,sizeof buf); g_orig_exec(self,buf,(void*)q,nullptr); } }
 static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
     std::vector<std::string> todo;
     EnterCriticalSection(&g_sql_lock);
@@ -683,12 +739,12 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
       // Deferred spacer remap (profile attached proof), before
       // the triggering statement runs. Our remap statements call
       // g_orig_exec directly, so they never re-enter here.
-      if(sql_contains(s,"Career_Garage")) spacer_id_remap(self,s);
+      if(sql_contains(s,"Career_Garage")){ spacer_id_remap(self,s); upg_repair_save(self); }
       // 5.1.9 upgrade bridge: append custom-slot UNIONs to the
       // per-car View_UpgradeParts creation (compiled UNION list
       // never emits enum 47+), and note purchase/fit SQL naming
       // a custom PartId. Forwarded unchanged otherwise.
-      // 5.2.1 crash fix: substring match also hit CREATE VIEW
+      // 5.2.2 crash fix: substring match also hit CREATE VIEW
       // View_UpgradeTypes (its JOIN mentions View_UpgradeParts),
       // appending part UNIONs corrupted that view -> empty Engine
       // list, B crash on null selection (rva 0x1FD4C44). Match
@@ -715,18 +771,35 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
           upg_note_fit((int)garage,partid,"purchasedparts-insert");
         }
       }
-      if(sql_contains(s,"Career_Garage")&&sql_contains(s,"SET")){
-        // fitted UPDATE naming a custom PartId anywhere in SET
-        for(const char* p=s;*p;p++) if(isdigit((unsigned char)*p)){
-          long long v=strtoll(p,nullptr,10);
-          if(v>=11000000&&v<11000000+512*1000){
-            long long garage=-1; const char* w=strstr(s,"WHERE Id=");
-            if(w)garage=strtoll(w+9,nullptr,10);
-            plat_log("upgrade bridge: fitted UPDATE custom partid=%lld garage=%lld sql=%.500s\n",v,garage,s);
-            if(garage>0)upg_note_fit((int)garage,v,"garage-fitted-update");
-            break;
-          }
-          while(isdigit((unsigned char)*p))p++; if(!*p)break;
+      if(sql_contains(s,"Career_Garage")&&sql_contains(s,"SET")&&!sql_contains(s,"MotorParts=MotorParts")){
+        bool changed=false; std::string mod=upg_neutralize_garage(s,changed);
+        if(changed) return g_orig_exec(self,out,(void*)mod.c_str(),r9);
+      }
+      // Shop part-list: fitted comparison reads WheelStyle slot
+      // (cross-talk between slots). Rewrite custom literals to this
+      // enum's ini fitted PartId; ensure owned rows exist first.
+      if(sql_contains(s,"InBasket")&&sql_contains(s,"PartEnum")){
+        long long en=upg_parse_after(s,"PartEnum");
+        if(en>=47&&en<47+512){ int slot=(int)en-47; InterlockedExchange64(&g_shop_tick,(LONG64)GetTickCount64()); InterlockedIncrement(&g_ui_event_seq);
+          long long garage=upg_parse_after(s,"GarageId");
+          if(garage>0){ InterlockedExchange(&g_upg_active_garage,(LONG)garage);
+            upg_ensure_owned(self,(int)garage,slot); }
+          AcquireSRWLockShared(&g_upg_lock); std::string id;
+          for(auto* x:g_upg_slots)if(x->slot==slot)id=x->id;
+          ReleaseSRWLockShared(&g_upg_lock);
+          if(!id.empty()&&garage>0){ int fitted; unsigned lo,hi;
+            upg_read_car((int)garage,id,fitted,lo,hi);
+            long long fitid=11000000LL+slot*1000+fitted;
+            std::string mod; bool changed=false;
+            for(const char* p=s;*p;){ if(isdigit((unsigned char)*p)){
+               long long v=strtoll(p,nullptr,10); const char* e=p;
+               while(isdigit((unsigned char)*e))e++;
+               if(upg_is_custom(v)&&v!=fitid){ char b[32];
+                 _snprintf(b,sizeof b,"%lld",fitid); mod+=b; changed=true; }
+               else mod.append(p,e); p=e; }
+              else mod+=*p++; }
+            if(changed){ plat_log("upgrade bridge: shop fitted rewrite enum=%lld garage=%lld fitted=%lld\n",en,garage,fitid);
+              return g_orig_exec(self,out,(void*)mod.c_str(),r9); } }
         }
       }
     }
@@ -1364,7 +1437,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.1 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.2 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1574,7 +1647,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.1\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.2\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1621,9 +1694,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.1")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.1",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.1\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.2")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.2",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.2\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1661,7 +1734,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.1 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.2 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2634,7 +2707,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.1"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.2"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -2983,7 +3056,33 @@ static void svc_load_manifest(){
  mclg("manifest: %d mods\n",(int)g_svc_mods.size());
  for(size_t i=0;i<g_svc_mods.size();i++)mclg(" mod %d %s %s settings=%d\n",(int)i,g_svc_mods[i].key.c_str(),g_svc_mods[i].version.c_str(),(int)g_svc_mods[i].settings.size());
 }
-static volatile LONG g_view=-1; static volatile LONG g_restart_dirty=0,g_restart_prompted=0; static volatile LONG g_sel=0;
+static volatile LONG g_view=-1;
+// DualSense game-state v1 (dualsense.gamestate.v1): context from
+// proven signals only; telemetry fields stay -1 with valid_mask
+// bit clear until a player-car anchor is proven. Never faked.
+struct FH4GameState{ unsigned size,seq,valid_mask; int context; //0 unknown 1 driving 2 menu 3 garage/shop
+ int garage_id; float rpm,speed_kmh,throttle,brake,clutch,steering;
+ int gear; float wheel_slip[4]; int surface[4]; int collision;
+ unsigned ui_event_seq; unsigned long long tick_ms; };
+static FH4GameState g_gamestate{};
+extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
+ if(!out||out->size<sizeof(FH4GameState))return 0;
+ unsigned sz=out->size; memset(out,0,sizeof(*out)); out->size=sz;
+ out->seq=(unsigned)InterlockedIncrement(&g_ui_event_seq);
+ out->garage_id=g_upg_active_garage;
+ ULONGLONG now=GetTickCount64(); out->tick_ms=now;
+ if(g_view>=0)out->context=2;
+ else if(g_shop_tick&&now-(ULONGLONG)g_shop_tick<30000)out->context=3;
+ else out->context=0;
+ out->valid_mask=0x1; // context+garage only
+ out->rpm=-1; out->speed_kmh=-1; out->throttle=-1; out->brake=-1;
+ out->clutch=-1; out->steering=0; out->gear=-999; out->collision=0;
+ for(int i=0;i<4;i++){out->wheel_slip[i]=-1;out->surface[i]=-1;}
+ out->ui_event_seq=(unsigned)g_ui_event_seq;
+ g_gamestate=*out; static volatile LONG pub=0;
+ if(InterlockedCompareExchange(&pub,1,0)==0)FH4PlatformPublishInterfaceEx("platform","dualsense.gamestate.v1",1,&g_gamestate);
+ return 1; }
+ static volatile LONG g_restart_dirty=0,g_restart_prompted=0; static volatile LONG g_sel=0;
 static volatile LONG g_pending_a=0,g_pending_b=0;
 // 5.1.8 focus restore: return selection saved on A-enter from
 // Installed, restored on B-from-settings; pending focus request
@@ -3606,7 +3705,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.1 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.2 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew

@@ -1,4 +1,4 @@
-// FH4 Mod Platform API (5.2.1, API version 2).
+// FH4 Mod Platform API (5.2.2, API version 2).
 // Mods are DLLs in fh4-mods/ exporting FH4ModInit(const char* mods_dir)
 // and optionally FH4ModShutdown() (F9 hot reload). Link against the
 // platform import library (dinput8.dll exports below); the platform is
@@ -15,7 +15,7 @@
 extern "C" {
 
 // ---- identity / registry / logging / stage -------------------------------
-const char* FH4PlatformVersion();          // e.g. "5.2.1"
+const char* FH4PlatformVersion();          // e.g. "5.2.2"
 int         FH4PlatformApiVersion();       // 2
 const char* FH4PlatformModsDir();          // absolute fh4-mods path
 void FH4PlatformRegister(const char* name, const char* version);
@@ -491,4 +491,19 @@ typedef struct FH4IconFile {
 int FH4PlatformRegisterIconSet(const char* mod, const char* name, int look,
                                const FH4IconFile* files, int count);
 
+
+// Game state for DualSense/effects mods, also published as interface
+// "dualsense.gamestate.v1" (struct FH4GameState, version 1).
+// valid_mask bit0 = context+garage_id proven (Mods page view, shop
+// SQL). Telemetry (rpm/speed/gear/pedals/slip/surface/collision)
+// is -1 until a player-car anchor is proven; check valid_mask
+// bits 1.. before using. context: 0 unknown, 1 driving, 2 menu,
+// 3 garage/shop. ui_event_seq increments on shop/UI activity.
+typedef struct FH4GameState {
+  unsigned size, seq, valid_mask; int context; int garage_id;
+  float rpm, speed_kmh, throttle, brake, clutch, steering;
+  int gear; float wheel_slip[4]; int surface[4]; int collision;
+  unsigned ui_event_seq; unsigned long long tick_ms;
+} FH4GameState;
+int FH4PlatformGetGameState(FH4GameState* out);
 } // extern "C"
