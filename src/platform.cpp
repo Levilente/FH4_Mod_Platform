@@ -14,11 +14,13 @@
 #include <map>
 #include <xinput.h>
 #include <winhttp.h>
+#include <shellapi.h>
 #include <cstdlib>
+#include <clocale>
 
 static HMODULE g_real = nullptr;
 static std::wstring g_dir;
-static DWORD WINAPI mediapc_thread(LPVOID); static DWORD WINAPI early_bind_thread(LPVOID); static DWORD WINAPI own_register_thread(LPVOID); static DWORD WINAPI mgr_hook_thread(LPVOID); static void hot_reload(); static void ensure_dir(const std::wstring& p);
+static DWORD WINAPI mediapc_thread(LPVOID); static DWORD WINAPI unit_desc_thread(LPVOID); static DWORD WINAPI unit_table_thread(LPVOID); static DWORD WINAPI early_bind_thread(LPVOID); static DWORD WINAPI own_register_thread(LPVOID); static DWORD WINAPI mgr_hook_thread(LPVOID); static void hot_reload(); static void ensure_dir(const std::wstring& p);
 struct LoadedMod{std::wstring dll; HMODULE handle;}; static std::vector<LoadedMod> g_loaded;
 extern "C" __declspec(dllexport) void FH4PlatformSaveSnapshot(); extern "C" __declspec(dllexport) void FH4PlatformCheckUpdates();
 extern "C" __declspec(dllexport) const char* FH4PlatformVersion();
@@ -255,6 +257,380 @@ static void spacer_id_remap(void* self,const char* trigger_sql){
    plat_log("spacer remap SQL %d/4 %llums -> %llu : %s\n",i+1,
      (unsigned long long)(GetTickCount64()-s0),(unsigned long long)r,stmts[i]); }
  plat_log("spacer remap done (fitted TrackSpacingFront/Rear + owned PartEnum 42/43)\n"); }
+// ---- 5.1.9 upgrade bridge: NEW upgrade slots/types (FH3-style) ----
+// Audit (docs/upgrade-bridge.md): FH4 descriptor array 0x7432570
+// clamps enum to 44, view builder UNIONs are compiled in, part-set
+// mapping sends enum 47+ to the WheelStyle slot. Pure-DB new enum
+// displays nothing. Bridge = DB rows (UpgradeTypes id 61+slot,
+// PartEnum 47+slot, area mapping, Upgrades display rows,
+// List_UpgradeMod part rows, PartId 11000000+slot*1000+stage)
+// + exec-detour append of one UNION per slot to every
+// CREATE VIEW ...View_UpgradeParts + platform-owned persistence
+// in fh4-mods\platform-upgrades.ini (allocation by stable id,
+// fitted/owned per garage id). PI-neutral: custom enum never
+// enters part-record creation. Any number of slots (cap 512),
+// stages 2..64. Purchase/fit interception: PurchasedParts INSERT
+// and Career_Garage fitted UPDATE naming a custom PartId update
+// ini + fire on_stage; both are forwarded unchanged and logged
+// in full so the first in-game test names the exact shop path.
+extern "C" __declspec(dllexport) void FH4PlatformAddSql(const char* sql);
+extern "C" __declspec(dllexport) int FH4PlatformCreditsAdd(int amount,const char* reason);
+typedef void (*FH4UpgradeStageFn)(void* user,int garage_id,int stage);
+struct FH4UpgradeStageDef{ const char* name; const char* description; int price;
+ const char* icon; const char* icon_large; };
+struct FH4UpgradeDef{ unsigned size; const char* id; const char* name;
+ const char* description; int area; const char* icon; const char* icon_large;
+ int stage_count; const FH4UpgradeStageDef* stages;
+ FH4UpgradeStageFn on_stage; void* user; int camera_part; int preferred_slot; };
+struct UpgSlot{ std::string id,mod,name,desc,icon,icon_large; int area=2,slot=-1;
+ std::vector<FH4UpgradeStageDef> stages; std::vector<std::string> stage_names,stage_descs,stage_icons,stage_larges;
+ FH4UpgradeStageFn on_stage=nullptr; void* user=nullptr; };
+static std::vector<UpgSlot*> g_upg_slots;
+static SRWLOCK g_upg_lock=SRWLOCK_INIT;
+static volatile LONG g_upg_active_garage=0;
+static std::wstring upg_ini(){ return g_mods_dir+L"\\platform-upgrades.ini"; }
+static std::string upg_esc(const char* t){ std::string o; for(const char* p=t?t:"";*p;p++){ if(*p=='\'')o+="''"; else o+=*p; } return o; }
+static int upg_alloc_slot(const char* id,int preferred){
+ std::wstring ini=upg_ini(); std::wstring wid(id,id+strlen(id));
+ int cur=GetPrivateProfileIntW(L"slots",wid.c_str(),-1,ini.c_str());
+ if(cur>=0)return cur;
+ // scan existing allocations for max+1 / preferred-free
+ static wchar_t buf[65536]; DWORD n=GetPrivateProfileSectionW(L"slots",buf,65536,ini.c_str());
+ int mx=-1; bool pref_free=preferred>=0&&preferred<512;
+ for(DWORD i=0;i<n;){ wchar_t* e=buf+i; if(!*e)break; wchar_t* eq=wcschr(e,L'='); if(eq){ int v=_wtoi(eq+1); if(v>mx)mx=v; if(v==preferred)pref_free=false; } i+=(DWORD)wcslen(e)+1; }
+ int slot=pref_free?preferred:mx+1;
+ if(slot>=512){ plat_log("upgrade bridge: slot cap 512 reached, %s rejected\n",id); return -1; }
+ wchar_t v[16]; _snwprintf(v,16,L"%d",slot);
+ WritePrivateProfileStringW(L"slots",wid.c_str(),v,ini.c_str());
+ plat_log("upgrade bridge: allocated slot %d for %s (enum %d type %d part_base %d)\n",
+   slot,id,47+slot,61+slot,11000000+slot*1000);
+ return slot; }
+static void upg_read_car(int garage,const std::string& id,int& fitted,unsigned& lo,unsigned& hi){
+ fitted=0; lo=1; hi=0; // stage 0 always owned
+ wchar_t sec[64]; _snwprintf(sec,64,L"car.%d",garage);
+ std::wstring wid(id.begin(),id.end()); wchar_t buf[128];
+ if(GetPrivateProfileStringW(sec,wid.c_str(),L"",buf,128,upg_ini().c_str())>0)
+   _snwscanf(buf,128,L"%d,%u,%u",&fitted,&lo,&hi);
+ lo|=1u; }
+static void upg_write_car(int garage,const std::string& id,int fitted,unsigned lo,unsigned hi){
+ wchar_t sec[64]; _snwprintf(sec,64,L"car.%d",garage);
+ std::wstring wid(id.begin(),id.end()); wchar_t buf[128];
+ _snwprintf(buf,128,L"%d,%u,%u",fitted,lo,hi);
+ WritePrivateProfileStringW(sec,wid.c_str(),buf,upg_ini().c_str());
+ plat_log("upgrade bridge: car.%d %s fitted=%d owned=%08X%08X\n",garage,id.c_str(),fitted,hi,lo); }
+static void upg_queue_rows(UpgSlot* s){
+ char sql[4096];
+ FH4PlatformAddSql("CREATE TABLE IF NOT EXISTS List_UpgradeMod (Id INTEGER PRIMARY KEY, Ordinal INT, Slot INT, Level INT, IsStock INT, Price INT)");
+ const char* icon=s->icon.empty()?"GAME:\\Media\\UI\\Textures\\Data_Bound\\Upgrade_Parts\\Engine_Power\\engine_power_Icon.swatchbin":s->icon.c_str();
+ const char* large=s->icon_large.empty()?icon:s->icon_large.c_str();
+ _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO UpgradeTypes (id,PartEnum,IsException,DisplayOrder,EverymanUpgradeDisplayOrder,Name,Description,IconPath,ImagePath) VALUES (%d,%d,0,%d,%d,'%s','%s','%s','%s')",
+   61+s->slot,47+s->slot,100+s->slot,100+s->slot,upg_esc(s->name.c_str()).c_str(),
+   upg_esc(s->desc.c_str()).c_str(),upg_esc(icon).c_str(),upg_esc(large).c_str());
+ FH4PlatformAddSql(sql);
+ _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO UpgradeAreaForUpgradeType (id,UpgradeAreaId,UpgradeTypeId) VALUES (%d,%d,%d)",
+   1000+s->slot,s->area,61+s->slot);
+ FH4PlatformAddSql(sql);
+ for(size_t i=0;i<s->stages.size();i++){
+  const char* si=s->stage_icons[i].empty()?icon:s->stage_icons[i].c_str();
+  const char* sl=s->stage_larges[i].empty()?large:s->stage_larges[i].c_str();
+  _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO Upgrades (id,TypeId,IsException,Name,Level,SortOrder,Description,IconPath,ImagePath) VALUES (%d,%d,0,'%s',%d,%d,'%s','%s','%s')",
+    1000+s->slot*64+(int)i,61+s->slot,upg_esc(s->stage_names[i].c_str()).c_str(),(int)i,(int)i,
+    upg_esc(s->stage_descs[i].c_str()).c_str(),upg_esc(si).c_str(),upg_esc(sl).c_str());
+  FH4PlatformAddSql(sql);
+  _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO List_UpgradeMod (Id,Ordinal,Slot,Level,IsStock,Price) VALUES (%d,0,%d,%d,%d,%d)",
+    11000000+s->slot*1000+(int)i,s->slot,(int)i,i==0?1:0,i==0?0:s->stages[i].price);
+  FH4PlatformAddSql(sql);
+ }
+ plat_log("upgrade bridge: queued DB rows slot=%d id=%s area=%d stages=%zu\n",
+   s->slot,s->id.c_str(),s->area,s->stages.size()); }
+extern "C" __declspec(dllexport) int FH4PlatformRegisterUpgrade(const char* mod,const FH4UpgradeDef* def){
+ if(!mod||!def||def->size<sizeof(FH4UpgradeDef)||!def->id||!def->id[0]||!def->name||
+    def->stage_count<2||def->stage_count>64||!def->stages){
+   plat_log("upgrade bridge: registration REJECTED mod=%s id=%s stages=%d (need size/id/name, 2..64 stages)\n",
+     mod?mod:"(null)",def&&def->id?def->id:"(null)",def?def->stage_count:-1); return -1; }
+ if(!(def->area==1||def->area==2||def->area==3||def->area==4||def->area==5||def->area==8||def->area==9)){
+   plat_log("upgrade bridge: registration REJECTED %s area=%d (valid 1,2,3,4,5,8,9)\n",def->id,def->area); return -1; }
+ AcquireSRWLockExclusive(&g_upg_lock);
+ UpgSlot* s=nullptr;
+ for(auto* x:g_upg_slots) if(x->id==def->id) s=x;
+ if(s&&s->mod!=mod){ ReleaseSRWLockExclusive(&g_upg_lock);
+   plat_log("upgrade bridge: duplicate id %s from %s rejected (owned by %s slot %d)\n",def->id,mod,s->mod.c_str(),s->slot); return -1; }
+ if(!s){ s=new UpgSlot(); s->id=def->id; s->mod=mod;
+   s->slot=upg_alloc_slot(def->id,def->preferred_slot);
+   if(s->slot<0){ delete s; ReleaseSRWLockExclusive(&g_upg_lock); return -1; }
+   g_upg_slots.push_back(s); }
+ s->name=def->name; s->desc=def->description?def->description:""; s->area=def->area;
+ s->icon=def->icon?def->icon:""; s->icon_large=def->icon_large?def->icon_large:"";
+ s->on_stage=def->on_stage; s->user=def->user;
+ s->stages.assign(def->stages,def->stages+def->stage_count);
+ s->stage_names.clear(); s->stage_descs.clear(); s->stage_icons.clear(); s->stage_larges.clear();
+ for(int i=0;i<def->stage_count;i++){
+   s->stage_names.push_back(def->stages[i].name?def->stages[i].name:"");
+   s->stage_descs.push_back(def->stages[i].description?def->stages[i].description:"");
+   s->stage_icons.push_back(def->stages[i].icon?def->stages[i].icon:"");
+   s->stage_larges.push_back(def->stages[i].icon_large?def->stages[i].icon_large:""); }
+ int slot=s->slot;
+ ReleaseSRWLockExclusive(&g_upg_lock);
+ upg_queue_rows(s);
+ plat_log("upgrade bridge: registered %s by %s slot=%d enum=%d area=%d stages=%d\n",
+   def->id,mod,slot,47+slot,def->area,def->stage_count);
+ return slot; }
+extern "C" __declspec(dllexport) int FH4PlatformUpgradeActiveGarage(){ return g_upg_active_garage; }
+extern "C" __declspec(dllexport) int FH4PlatformUpgradeStage(int handle,int garage_id){
+ if(garage_id<=0)garage_id=g_upg_active_garage;
+ AcquireSRWLockShared(&g_upg_lock);
+ std::string id; for(auto* x:g_upg_slots) if(x->slot==handle) id=x->id;
+ ReleaseSRWLockShared(&g_upg_lock);
+ if(id.empty()||garage_id<=0)return 0;
+ int fitted; unsigned lo,hi; upg_read_car(garage_id,id,fitted,lo,hi); return fitted; }
+extern "C" __declspec(dllexport) int FH4PlatformUpgradePreviewStage(int handle){
+ (void)handle; return -1; } // phase 2: shop cursor anchor unlocated, honest -1
+extern "C" __declspec(dllexport) void FH4PlatformUpgradeImport(int handle,int garage_id,int ordinal,int stage,unsigned owned_lo){
+ AcquireSRWLockShared(&g_upg_lock);
+ std::string id; for(auto* x:g_upg_slots) if(x->slot==handle) id=x->id;
+ ReleaseSRWLockShared(&g_upg_lock);
+ if(id.empty()||garage_id<=0){ plat_log("upgrade bridge: import ignored handle=%d garage=%d\n",handle,garage_id); return; }
+ int fitted; unsigned lo,hi; upg_read_car(garage_id,id,fitted,lo,hi);
+ if(lo==1&&fitted==0){ upg_write_car(garage_id,id,stage,owned_lo|1u,hi);
+   plat_log("upgrade bridge: imported %s garage=%d ordinal=%d stage=%d owned_lo=%08X\n",id.c_str(),garage_id,ordinal,stage,owned_lo); }
+ else plat_log("upgrade bridge: import skipped %s garage=%d (already has platform state fitted=%d)\n",id.c_str(),garage_id,fitted); }
+// Exec-detour helpers (game thread).
+static std::string upg_view_unions(){
+ AcquireSRWLockShared(&g_upg_lock);
+ std::string o;
+ for(auto* s:g_upg_slots){ char b[256];
+   _snprintf(b,sizeof b," UNION SELECT %d, Id, Ordinal, IsStock, Level, NULL, Price, 0 FROM List_UpgradeMod WHERE Slot=%d",
+     47+s->slot,s->slot); o+=b; }
+ ReleaseSRWLockShared(&g_upg_lock); return o; }
+static UpgSlot* upg_by_partid(long long partid,int& stage){
+ if(partid<11000000||partid>=11000000+512*1000)return nullptr;
+ int slot=(int)((partid-11000000)/1000); stage=(int)((partid-11000000)%1000);
+ for(auto* s:g_upg_slots) if(s->slot==slot&&stage<(int)s->stages.size())return s;
+ return nullptr; }
+static void upg_note_fit(int garage,long long partid,const char* via){
+ int stage=-1; AcquireSRWLockShared(&g_upg_lock);
+ UpgSlot* s=upg_by_partid(partid,stage);
+ std::string id=s?s->id:""; FH4UpgradeStageFn cb=s?s->on_stage:nullptr; void* user=s?s->user:nullptr;
+ ReleaseSRWLockShared(&g_upg_lock);
+ if(id.empty()){ plat_log("upgrade bridge: %s custom PartId %lld garage=%d but no registered slot (mod removed?)\n",via,partid,garage); return; }
+ if(garage>0)InterlockedExchange(&g_upg_active_garage,garage);
+ int fitted; unsigned lo,hi; upg_read_car(garage,id,fitted,lo,hi);
+ if(stage<32)lo|=(1u<<stage); else hi|=(1u<<(stage-32));
+ upg_write_car(garage,id,stage,lo,hi);
+ plat_log("upgrade bridge: fit via %s %s garage=%d stage=%d partid=%lld\n",via,id.c_str(),garage,stage,partid);
+ if(cb)cb(user,garage,stage); }
+// ---- 5.1.9 AddTuningRow: native tuning-menu sliders, selectable page ----
+// Audit: one page A_TuningOptions, nine tabs, rows are
+// SliderViewModel/TuningHeader objects in per-tab Options
+// collections (no per-row descriptors). Route A: swap Options
+// getter (0x7F436F0) + Slider Value setter (0x7F42170) +
+// Tuning getter (0x7F437F0, capture TuningVM for tab identity),
+// manufacture own header+slider, insert into the tab collection.
+// Page is REQUIRED and validated; unknown page (incl. "engine",
+// which FH4 does not have) rejects loudly, NO silent fallback.
+// Per-car value: platform-tuning.ini [car.<garage>] mod.key, or
+// mod get/set callbacks. visible(garage)==0 removes row+band.
+// Garage id = last purchase/fit SQL garage (ActiveGarage);
+// loaner distinction unproven, row hidden at garage 0 unless a
+// visible callback opts in. Callbacks on UI thread.
+extern "C" __declspec(dllexport) void* FH4PlatformMakeLiteral(const wchar_t* text);
+typedef float (*FH4TuningGetFn)(void* user,int garage_id);
+typedef void (*FH4TuningSetFn)(void* user,int garage_id,float v);
+typedef int (*FH4TuningVisibleFn)(void* user,int garage_id);
+struct FH4TuningRowDef{ unsigned size; const char* key; const char* page;
+ const char* label; const char* help; float min,max,step; int decimals;
+ float default_value; FH4TuningGetFn get; FH4TuningSetFn set;
+ FH4TuningVisibleFn visible; void* user; };
+struct TuneRow{ std::string mod,key,page,label,help,band,row,unit;
+ float mn,mx,step,def; int decimals,tab;
+ FH4TuningGetFn get; FH4TuningSetFn set; FH4TuningVisibleFn visible; void* user;
+ void* slider=nullptr; void* header=nullptr; float normalized=0;
+ void* inserted_coll=nullptr; bool inserted=false; bool absent_logged=false; };
+static std::vector<TuneRow*> g_tune_rows;
+static SRWLOCK g_tune_lock=SRWLOCK_INIT;
+static void* g_tuning_vm=nullptr;
+static const char* kTunePages[9]={"tires","gearing","alignment","antirollbars",
+ "springs","damping","aero","brakes","differential"};
+static std::wstring tune_ini(){ return g_mods_dir+L"\\platform-tuning.ini"; }
+static float tune_clamp_step(TuneRow* r,float v){
+ if(v<r->mn)v=r->mn; if(v>r->mx)v=r->mx;
+ if(r->step>0){ float n=(v-r->mn)/r->step; n=(float)(int)(n+0.5f); v=r->mn+n*r->step;
+   if(v>r->mx)v=r->mx; }
+ return v; }
+static float tune_get(TuneRow* r,int garage){
+ float v=r->get?r->get(r->user,garage):r->def;
+ if(!r->get&&garage>0){
+   wchar_t sec[64]; _snwprintf(sec,64,L"car.%d",garage);
+   std::string k=r->mod+"."+r->key; std::wstring wk(k.begin(),k.end());
+   wchar_t buf[64];
+   if(GetPrivateProfileStringW(sec,wk.c_str(),L"",buf,64,tune_ini().c_str())>0){
+     wchar_t* e=nullptr; double d=_wcstod_l(buf,&e,_create_locale(LC_ALL,"C"));
+     if(e!=buf&&!*e)v=(float)d; } }
+ return tune_clamp_step(r,v); }
+static void tune_set(TuneRow* r,int garage,float v){
+ v=tune_clamp_step(r,v);
+ if(r->set)r->set(r->user,garage,v);
+ else if(garage>0){
+   wchar_t sec[64]; _snwprintf(sec,64,L"car.%d",garage);
+   std::string k=r->mod+"."+r->key; std::wstring wk(k.begin(),k.end());
+   wchar_t buf[64]; _snwprintf_l(buf,64,L"%.6g",_create_locale(LC_ALL,"C"),(double)v);
+   WritePrivateProfileStringW(sec,wk.c_str(),buf,tune_ini().c_str()); }
+ plat_log("tuning row set %s/%s garage=%d value=%.4f\\n",r->mod.c_str(),r->key.c_str(),garage,v); }
+static std::wstring widen(const std::string& s){ return std::wstring(s.begin(),s.end()); }
+static void tune_make_objects(TuneRow* r){
+ if(r->slider)return;
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*AllocFn)(size_t,void*);
+ AllocFn alloc=(AllocFn)(base+0x3B2B1F0);
+ void* title=FH4PlatformMakeLiteral(widen(r->row).c_str());
+ void* help=FH4PlatformMakeLiteral(widen(r->help).c_str());
+ r->slider=alloc(0xA8,base+0x7F40340);
+ if(r->slider){
+   typedef void (*SliderCtor)(void*,void*,void*,int,int,int,int,int);
+   ((SliderCtor)(base+0x1F70640))(r->slider,title,help,0,0,r->decimals,0,0); }
+ char mnb[32],mxb[32];
+ _snprintf(mnb,32,"%g",(double)r->mn); _snprintf(mxb,32,"%g",(double)r->mx);
+ r->header=alloc(0x50,base+0x7F402A0);
+ if(r->header){
+   typedef void (*HeaderCtor)(void*,void*,void*,void*,void*);
+   ((HeaderCtor)(base+0x1F72AD0))(r->header,
+     FH4PlatformMakeLiteral(widen(r->band).c_str()),
+     FH4PlatformMakeLiteral(widen(mnb).c_str()),
+     FH4PlatformMakeLiteral(widen(mxb).c_str()),
+     FH4PlatformMakeLiteral(widen(r->unit).c_str())); }
+ plat_log("tuning row objects %s/%s slider=%p header=%p title=%p\\n",
+   r->mod.c_str(),r->key.c_str(),r->slider,r->header,title); }
+static void tune_coll_add(void* coll,void* item,const char* what){
+ if(!coll||!item||IsBadReadPtr(coll,0x40))return;
+ void* sub=(char*)coll+0x28; void** vt=*(void***)sub;
+ plat_log("tuning coll add %s coll=%p item=%p subvt=%p fields %p %p %p %p\\n",what,coll,item,vt,
+   *(void**)((char*)coll+0x18),*(void**)((char*)coll+0x20),
+   *(void**)((char*)coll+0x28),*(void**)((char*)coll+0x30));
+ if(vt&&!IsBadReadPtr(vt,8)&&vt[0])((void(*)(void*,void*))vt[0])(sub,item); }
+static void tune_coll_remove(void* coll,void* item,const char* what){
+ // Inner list array at coll+0x20, count coll+0x28 is subobject;
+ // exact remove fn unmapped: scan plausible array slots and
+ // shift, log everything so first test names the layout.
+ plat_log("tuning coll remove %s coll=%p item=%p (layout logged, shift attempted)\\n",what,coll,item);
+ if(!coll||!item||IsBadReadPtr(coll,0x40))return;
+ void** arr=*(void***)((char*)coll+0x20);
+ if(!arr||IsBadReadPtr(arr,8))return;
+ for(int i=0;i<256;i++){ if(IsBadReadPtr(arr+i,8))break;
+   if(arr[i]==item){ for(int j=i;j<255;j++){ arr[j]=arr[j+1]; if(!arr[j])break; }
+     plat_log("tuning coll remove shifted at index %d\\n",i); return; } }
+ plat_log("tuning coll remove: item not found in coll+0x20 array\\n"); }
+static void* g_orig_options_get=nullptr;
+static void* tune_options_getter(void* out,void* desc,void* obj){
+ typedef void* (*GetFn)(void*,void*,void*);
+ void* ret=((GetFn)g_orig_options_get)(out,desc,obj);
+ void* coll=out?*(void**)out:nullptr;
+ int tab=-1;
+ if(g_tuning_vm&&coll){
+   for(int i=0;i<9;i++)
+     if(*(void**)((char*)g_tuning_vm+0x50+i*8)==coll)tab=i; }
+ static volatile LONG logged=0;
+ if(InterlockedExchange(&logged,1)==0)
+   plat_log("tuning Options getter obj=%p coll=%p tab=%d vm=%p tid=%lu\\n",
+     obj,coll,tab,g_tuning_vm,GetCurrentThreadId());
+ if(tab<0||!coll)return ret;
+ int garage=g_upg_active_garage;
+ AcquireSRWLockExclusive(&g_tune_lock);
+ for(auto* r:g_tune_rows){
+   if(r->tab!=tab)continue;
+   bool vis=r->visible?r->visible(r->user,garage)!=0:garage>0;
+   if(vis&&!(r->inserted&&r->inserted_coll==coll)){
+     tune_make_objects(r);
+     float v=tune_get(r,garage);
+     r->normalized=r->mx>r->mn?(v-r->mn)/(r->mx-r->mn):0;
+     unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+     typedef void (*BindFn)(void*,float*,int,float,float,float,float);
+     if(r->slider)((BindFn)(base+0x1F921C0))(r->slider,&r->normalized,0,r->mn,r->mx,r->step*10,r->step);
+     tune_coll_add(coll,r->header,"header");
+     tune_coll_add(coll,r->slider,"slider");
+     r->inserted=true; r->inserted_coll=coll; r->absent_logged=false;
+     plat_log("tuning row inserted %s/%s page=%s garage=%d value=%.4f\\n",
+       r->mod.c_str(),r->key.c_str(),r->page.c_str(),garage,v);
+   } else if(!vis&&r->inserted&&r->inserted_coll==coll){
+     tune_coll_remove(coll,r->slider,"slider");
+     tune_coll_remove(coll,r->header,"header");
+     r->inserted=false; r->inserted_coll=nullptr;
+     plat_log("tuning row removed (not visible) %s/%s garage=%d\\n",
+       r->mod.c_str(),r->key.c_str(),garage);
+   } }
+ ReleaseSRWLockExclusive(&g_tune_lock);
+ return ret; }
+static void* g_orig_value_set=nullptr;
+static void tune_value_setter(void* desc,void* obj,void* boxed){
+ typedef void (*SetFn)(void*,void*,void*);
+ ((SetFn)g_orig_value_set)(desc,obj,boxed);
+ AcquireSRWLockShared(&g_tune_lock);
+ for(auto* r:g_tune_rows) if(r->slider&&r->slider==obj){
+   float v=r->mn+(r->mx-r->mn)*r->normalized;
+   ReleaseSRWLockShared(&g_tune_lock);
+   tune_set(r,g_upg_active_garage,v);
+   return; }
+ ReleaseSRWLockShared(&g_tune_lock); }
+static void* g_orig_tuning_get=nullptr;
+static void* tune_tuning_getter(void* out,void* desc,void* obj){
+ typedef void* (*GetFn)(void*,void*,void*);
+ void* ret=((GetFn)g_orig_tuning_get)(out,desc,obj);
+ void* vm=out?*(void**)out:nullptr;
+ if(vm&&vm!=g_tuning_vm){ g_tuning_vm=vm;
+   plat_log("tuning VM captured %p (tab collections +0x50..+0x90)\\n",vm); }
+ return ret; }
+static volatile LONG g_tune_hooks=0;
+static void tune_install_hooks(){
+ if(InterlockedCompareExchange(&g_tune_hooks,1,0)!=0)return;
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ g_orig_options_get=*(void**)(base+0x7F436F0+0x40);
+ *(void**)(base+0x7F436F0+0x40)=(void*)tune_options_getter;
+ g_orig_value_set=*(void**)(base+0x7F42170+0x48);
+ *(void**)(base+0x7F42170+0x48)=(void*)tune_value_setter;
+ g_orig_tuning_get=*(void**)(base+0x7F437F0+0x40);
+ *(void**)(base+0x7F437F0+0x40)=(void*)tune_tuning_getter;
+ plat_log("tuning hooks installed options_get=%p value_set=%p tuning_get=%p\\n",
+   g_orig_options_get,g_orig_value_set,g_orig_tuning_get); }
+extern "C" __declspec(dllexport) int FH4PlatformTuningGarage(){ return g_upg_active_garage; }
+extern "C" __declspec(dllexport) int FH4PlatformAddTuningRow(const char* mod,const FH4TuningRowDef* def){
+ if(!mod||!def||def->size<sizeof(FH4TuningRowDef)||!def->key||!def->key[0]||!def->label){
+   plat_log("tuning row REJECTED mod=%s key=%s (need size/key/label)\\n",
+     mod?mod:"(null)",def&&def->key?def->key:"(null)"); return 0; }
+ std::string page=def->page?def->page:"";
+ for(auto&c:page)c=(char)tolower((unsigned char)c);
+ int tab=-1; for(int i=0;i<9;i++)if(page==kTunePages[i])tab=i;
+ if(tab<0){
+   plat_log("tuning row REJECTED %s/%s page='%s' unavailable in FH4 (valid: tires gearing alignment antirollbars springs damping aero brakes differential; no ENGINE tab, NO fallback)\\n",
+     mod,def->key,def->page?def->page:"(null)"); return 0; }
+ if(!(def->max>def->min)||def->step<=0||def->decimals<0||def->decimals>3){
+   plat_log("tuning row REJECTED %s/%s range %.4f..%.4f step %.4f decimals %d\\n",
+     mod,def->key,def->min,def->max,def->step,def->decimals); return 0; }
+ AcquireSRWLockExclusive(&g_tune_lock);
+ TuneRow* r=nullptr;
+ for(auto* x:g_tune_rows)if(x->mod==mod&&x->key==def->key)r=x;
+ if(!r){ if((int)g_tune_rows.size()>=64){ ReleaseSRWLockExclusive(&g_tune_lock);
+     plat_log("tuning row REJECTED %s/%s: 64-row cap\\n",mod,def->key); return 0; }
+   r=new TuneRow(); r->mod=mod; r->key=def->key; g_tune_rows.push_back(r); }
+ r->page=page; r->tab=tab; r->label=def->label; r->help=def->help?def->help:"";
+ r->mn=def->min; r->mx=def->max; r->step=def->step; r->decimals=def->decimals;
+ r->def=def->default_value; r->get=def->get; r->set=def->set;
+ r->visible=def->visible; r->user=def->user;
+ // label "Band|Row (unit)" -> band / row / unit
+ std::string lab=def->label; size_t bar=lab.find('|');
+ r->band=bar==std::string::npos?lab:lab.substr(0,bar);
+ r->row=bar==std::string::npos?lab:lab.substr(bar+1);
+ size_t lp=r->row.rfind('('), rp=r->row.rfind(')');
+ if(lp!=std::string::npos&&rp==r->row.size()-1&&rp>lp){
+   r->unit=r->row.substr(lp+1,rp-lp-1);
+   r->row=r->row.substr(0,lp);
+   while(!r->row.empty()&&r->row.back()==' ')r->row.pop_back(); }
+ else r->unit="";
+ r->inserted=false; r->inserted_coll=nullptr;
+ ReleaseSRWLockExclusive(&g_tune_lock);
+ tune_install_hooks();
+ plat_log("tuning row registered %s/%s page=%s band=%s row=%s unit=%s %.4f..%.4f step %.4f\\n",
+   mod,def->key,page.c_str(),r->band.c_str(),r->row.c_str(),r->unit.c_str(),
+   def->min,def->max,def->step);
+ return 1; }
 static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
     std::vector<std::string> todo;
     EnterCriticalSection(&g_sql_lock);
@@ -296,6 +672,43 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
       // the triggering statement runs. Our remap statements call
       // g_orig_exec directly, so they never re-enter here.
       if(sql_contains(s,"Career_Garage")) spacer_id_remap(self,s);
+      // 5.1.9 upgrade bridge: append custom-slot UNIONs to the
+      // per-car View_UpgradeParts creation (compiled UNION list
+      // never emits enum 47+), and note purchase/fit SQL naming
+      // a custom PartId. Forwarded unchanged otherwise.
+      if(sql_contains(s,"CREATE VIEW")&&sql_contains(s,"View_UpgradeParts")){
+        std::string unions=upg_view_unions();
+        if(!unions.empty()){
+          static unsigned char vbuf[65536]; memset(vbuf,0,sizeof vbuf);
+          g_orig_exec(self,vbuf,(void*)"CREATE TABLE IF NOT EXISTS List_UpgradeMod (Id INTEGER PRIMARY KEY, Ordinal INT, Slot INT, Level INT, IsStock INT, Price INT)",nullptr);
+          std::string mod=s; size_t semi=mod.find_last_not_of(" \t\r\n;");
+          mod=mod.substr(0,semi+1)+unions;
+          plat_log("upgrade bridge: View_UpgradeParts append %zu chars of custom UNIONs\n",unions.size());
+          return g_orig_exec(self,out,(void*)mod.c_str(),r9);
+        }
+      }
+      if(sql_contains(s,"INSERT INTO")&&sql_contains(s,"Career_PurchasedParts")){
+        long long garage=-1,en=-1,partid=-1,manu=-1,paid=-1;
+        const char* v=strstr(s,"VALUES");
+        if(v&&sscanf(v,"VALUES (%lld, %lld, %lld, %lld, %lld)",&garage,&en,&partid,&manu,&paid)==5&&en>=47){
+          plat_log("upgrade bridge: purchase INSERT garage=%lld enum=%lld partid=%lld price_paid=%lld\n",garage,en,partid,paid);
+          upg_note_fit((int)garage,partid,"purchasedparts-insert");
+        }
+      }
+      if(sql_contains(s,"Career_Garage")&&sql_contains(s,"SET")){
+        // fitted UPDATE naming a custom PartId anywhere in SET
+        for(const char* p=s;*p;p++) if(isdigit((unsigned char)*p)){
+          long long v=strtoll(p,nullptr,10);
+          if(v>=11000000&&v<11000000+512*1000){
+            long long garage=-1; const char* w=strstr(s,"WHERE Id=");
+            if(w)garage=strtoll(w+9,nullptr,10);
+            plat_log("upgrade bridge: fitted UPDATE custom partid=%lld garage=%lld sql=%.500s\n",v,garage,s);
+            if(garage>0)upg_note_fit((int)garage,v,"garage-fitted-update");
+            break;
+          }
+          while(isdigit((unsigned char)*p))p++; if(!*p)break;
+        }
+      }
     }
     return g_orig_exec(self, out, sql, r9);
 }
@@ -423,7 +836,113 @@ extern "C" __declspec(dllexport) int FH4PlatformWaitForMods(int timeout_ms){
  while(!g_mods_loaded){ if(timeout_ms>=0&&(long long)(GetTickCount64()-t0)>=timeout_ms)return 0; Sleep(10); }
  return 1; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModVersion(const char* name){
- for(auto&m:g_mods_registered) if(m.name==name) return m.version.c_str(); return ""; }
+ for(auto&m:g_mods_registered) if(_stricmp(m.name.c_str(),name)==0) return m.version.c_str(); return ""; }
+// ---- 5.1.9 FH3 parity plumbing (docs/fh3-parity.md) ----
+static volatile LONG g_is_reloading=0;
+extern "C" __declspec(dllexport) int FH4PlatformIsReloading(){ return g_is_reloading; }
+extern "C" __declspec(dllexport) const char* FH4PlatformGameDir(){
+ static std::string p; if(p.empty()){ char b[MAX_PATH];
+  WideCharToMultiByte(CP_UTF8,0,g_dir.c_str(),-1,b,MAX_PATH,nullptr,nullptr); p=b; }
+ return p.c_str(); }
+extern "C" __declspec(dllexport) void* FH4PlatformWaitForGame(int timeout_ms){
+ ULONGLONG t0=GetTickCount64();
+ for(;;){ void* base=GetModuleHandleW(nullptr);
+   if(base)return base;
+   if(timeout_ms>=0&&(long long)(GetTickCount64()-t0)>=timeout_ms)return nullptr;
+   Sleep(10); } }
+extern "C" __declspec(dllexport) void* FH4PlatformWaitForCode(int timeout_ms){
+ // FH4 has no code patching to wait for; waits until HUD
+ // descriptors are initialized (Units getter filled), the
+ // earliest point descriptor swaps are safe.
+ ULONGLONG t0=GetTickCount64();
+ for(;;){ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+   if(base&&*(void**)(base+0x7F0DF70+0x40))return base;
+   if(timeout_ms>=0&&(long long)(GetTickCount64()-t0)>=timeout_ms)return nullptr;
+   Sleep(10); } }
+struct IfaceRec{void* iface; unsigned version; std::string owner;};
+static std::map<std::string,IfaceRec> g_ifaces_ex;
+extern "C" __declspec(dllexport) int FH4PlatformPublishInterfaceEx(const char* mod,const char* name,unsigned version,void* iface){
+ auto it=g_ifaces_ex.find(name);
+ if(it!=g_ifaces_ex.end()&&it->second.owner!=mod&&iface){
+   plat_log("interface publish REFUSED %s owned by %s, %s cannot take it\\n",name,it->second.owner.c_str(),mod);
+   return 0; }
+ if(!iface){ g_ifaces_ex.erase(name); g_interfaces.erase(name);
+   plat_log("interface withdrawn: %s by %s\\n",name,mod); return 1; }
+ g_ifaces_ex[name]={iface,version,mod}; g_interfaces[name]=iface;
+ plat_log("interface published ex: %s v%u by %s %p\\n",name,version,mod,iface); return 1; }
+extern "C" __declspec(dllexport) void* FH4PlatformGetInterfaceEx(const char* name,unsigned min_version){
+ auto it=g_ifaces_ex.find(name);
+ if(it==g_ifaces_ex.end()){ plat_log("interface get ex: %s NOT FOUND\\n",name); return nullptr; }
+ if(it->second.version<min_version){
+   plat_log("interface get ex: %s v%u < required v%u, refused\\n",name,it->second.version,min_version);
+   return nullptr; }
+ return it->second.iface; }
+typedef void (*FH4CommandFn)(void* user,const char* name,const char* args,char* reply,unsigned reply_size);
+struct CmdEx{std::string mod,help; FH4CommandFn fn; void* user;};
+static std::map<std::string,CmdEx> g_commands_ex;
+extern "C" __declspec(dllexport) int FH4PlatformRegisterCommandEx(const char* mod,const char* name,const char* help,FH4CommandFn fn,void* user){
+ if(!mod||!name||!fn){ plat_log("command ex REJECTED mod=%s name=%s\\n",mod?mod:"(null)",name?name:"(null)"); return 0; }
+ std::string full=std::string(mod)+" "+name;
+ g_commands_ex[full]={mod,help?help:"",fn,user};
+ plat_log("command registered ex: '%s' help=%s\\n",full.c_str(),help?help:""); return 1; }
+extern "C" __declspec(dllexport) int FH4PlatformRunCommandEx(const char* line,char* reply,unsigned reply_size){
+ if(reply&&reply_size)reply[0]=0;
+ if(!line)return 0;
+ std::string s=line;
+ if(s=="list"){ std::string o="commands:";
+   for(auto&kv:g_commands)o+=" "+kv.first;
+   for(auto&kv:g_commands_ex)o+=" ["+kv.first+"] "+kv.second.help+";";
+   if(reply&&reply_size)_snprintf(reply,reply_size,"%s",o.c_str());
+   return 1; }
+ // longest registered "mod name" prefix match, rest = args
+ std::string best; CmdEx* found=nullptr;
+ for(auto&kv:g_commands_ex)
+   if(s.rfind(kv.first,0)==0&&kv.first.size()>best.size()){ best=kv.first; found=&kv.second; }
+ if(found){
+   std::string args=s.size()>best.size()?s.substr(best.size()):"";
+   while(!args.empty()&&args[0]==' ')args.erase(0,1);
+   char local[4096]={0};
+   found->fn(found->user,best.c_str(),args.c_str(),local,sizeof local);
+   if(reply&&reply_size)_snprintf(reply,reply_size,"%s",local[0]?local:"ok");
+   plat_log("command ex run: '%s' args='%s' reply='%.200s'\\n",best.c_str(),args.c_str(),local);
+   return 1; }
+ if(FH4PlatformRunCommand(line)){ if(reply&&reply_size)_snprintf(reply,reply_size,"ok"); return 1; }
+ if(reply&&reply_size)_snprintf(reply,reply_size,"error: unknown command");
+ plat_log("command ex NOT FOUND: %s\\n",line); return 0; }
+struct PadChord{std::string mod,key,label; unsigned chord; void(*cb)(void*); void* user; bool down;};
+static std::vector<PadChord> g_pad_chords;
+extern "C" __declspec(dllexport) int FH4PlatformPadChord(const char* mod,const char* key,const char* label,unsigned chord,void(*cb)(void*),void* user){
+ if(!mod||!key||!chord||!cb){ plat_log("pad chord REJECTED mod=%s key=%s chord=0x%X\\n",mod?mod:"(null)",key?key:"(null)",chord); return 0; }
+ for(auto&c:g_pad_chords)if(c.mod==mod&&c.key==key){
+   c.label=label?label:key; c.chord=chord; c.cb=cb; c.user=user; c.down=false;
+   plat_log("pad chord re-registered %s/%s chord=0x%X\\n",mod,key,chord); return 1; }
+ g_pad_chords.push_back({mod,key,label?label:key,chord,cb,user,false});
+ plat_log("pad chord registered %s/%s label=%s chord=0x%X\\n",mod,key,label?label:key,chord); return 1; }
+extern "C" __declspec(dllexport) int FH4PlatformSetNotice(const char* mod,const char* utf8_lines){
+ if(!mod||!utf8_lines)return 0;
+ std::wstring dir=g_mods_dir+L"\\notices"; CreateDirectoryW(dir.c_str(),nullptr);
+ std::wstring path=dir+L"\\"+std::wstring(mod,mod+strlen(mod))+L".txt";
+ FILE* f=_wfopen(path.c_str(),L"w"); if(!f)return 0;
+ fprintf(f,"%s\\n",utf8_lines); fclose(f);
+ plat_log("notice stored: %s (%zu chars, fh4-mods/notices/%s.txt)\\n",mod,strlen(utf8_lines),mod);
+ return 1; }
+extern "C" __declspec(dllexport) const char* FH4PlatformSessionLogPathEx(const char* mod,const char* folder,int keep){
+ static std::string p;
+ std::wstring dir=g_mods_dir+L"\\"+std::wstring(folder,folder+strlen(folder))+L"\\logs";
+ CreateDirectoryW((g_mods_dir+L"\\"+std::wstring(folder,folder+strlen(folder))).c_str(),nullptr);
+ CreateDirectoryW(dir.c_str(),nullptr);
+ std::wstring path=dir+L"\\"+std::wstring(mod,mod+strlen(mod))+L"-"+
+   std::wstring(g_session_id.begin(),g_session_id.end())+L".log";
+ char b[MAX_PATH]; WideCharToMultiByte(CP_UTF8,0,path.c_str(),-1,b,MAX_PATH,nullptr,nullptr); p=b;
+ plat_log("session log path ex: %s keep=%d (prune is caller's, path only)\\n",p.c_str(),keep);
+ return p.c_str(); }
+extern "C" __declspec(dllexport) int FH4PlatformOpenUrl(const char* url){
+ if(!url||(strncmp(url,"https://",8)&&strncmp(url,"http://",7))){
+   plat_log("open url REJECTED (http/https only): %s\\n",url?url:"(null)"); return 0; }
+ std::wstring w(url,url+strlen(url));
+ HINSTANCE r=ShellExecuteW(nullptr,L"open",w.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+ plat_log("open url %s -> %p\\n",url,(void*)r);
+ return (INT_PTR)r>32; }
 static std::map<std::string,std::string> g_file_owners;
 extern "C" __declspec(dllexport) int FH4PlatformSetFile(const char* owner,const char* rel_path,
     const void* data,unsigned len){
@@ -457,15 +976,129 @@ extern "C" __declspec(dllexport) void FH4PlatformAddString(const char* key,const
  g_strings[key]=text?text:""; plat_log("string registered: %s\n",key); }
 extern "C" __declspec(dllexport) const char* FH4PlatformGetString(const char* key){
  auto it=g_strings.find(key); return it==g_strings.end()?"":it->second.c_str(); }
+// 5.1.9 conversion intercept: unit-system table data patch.
+// Table *(0x8003120), 35 categories/system, stride 20, specific
+// id at +12, label hash at +16. Categories speed 14 power 16
+// torque 17. Specific ids/hashes audit-proven (PS native id 28).
+// Row value 0 = Default (restore originals), else write chosen
+// specific+hash into systems 0/1/2. Watchdog re-asserts if the
+// table pointer changes or entries revert. Covers speedometer
+// value+dial, garage power/torque NumUnitConverter readouts.
+static void apply_unit_table(const char* why){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ unsigned char* table=*(unsigned char**)(base+0x8003120);
+ if(!table||IsBadReadPtr(table,3*35*20)){
+   static volatile LONG warned=0;
+   if(InterlockedExchange(&warned,1)==0)
+     plat_log("unit table: not ready yet (%s), watchdog will apply\\n",why);
+   return; }
+ struct Cat{int cat; const char* key; int ids[4]; unsigned hashes[4];};
+ static const Cat cats[3]={
+  {14,"modscommand_speedunits",{0,23,22,0},{0,0xA50E931Au,0xF21228CBu,0}},
+  {16,"modscommand_powerunits",{0,25,27,28},{0,0x61FC1768u,0x745BBD2Au,0xC7694BE2u}},
+  {17,"modscommand_torqueunits",{0,30,29,0},{0,0x10278303u,0xEB88A6F9u,0}}};
+ static int orig_id[3][3]; static unsigned orig_hash[3][3];
+ static unsigned char* orig_table=nullptr;
+ if(orig_table!=table){ orig_table=table;
+   for(int c=0;c<3;c++)for(int sys=0;sys<3;sys++){
+     unsigned char* e=table+(sys*35+cats[c].cat)*20;
+     orig_id[c][sys]=*(int*)(e+12); orig_hash[c][sys]=*(unsigned*)(e+16); }
+   plat_log("unit table: captured originals table=%p speed=%d/%d/%d power=%d/%d/%d torque=%d/%d/%d\\n",
+     table,orig_id[0][0],orig_id[0][1],orig_id[0][2],orig_id[1][0],orig_id[1][1],orig_id[1][2],
+     orig_id[2][0],orig_id[2][1],orig_id[2][2]); }
+ for(int c=0;c<3;c++){
+   int v=FH4PlatformIniInt("mods.ini","settings",cats[c].key,0);
+   if(v<0)v=0; if(v>3)v=3;
+   for(int sys=0;sys<3;sys++){
+     unsigned char* e=table+(sys*35+cats[c].cat)*20;
+     int want_id=v==0?orig_id[c][sys]:cats[c].ids[v];
+     unsigned want_hash=v==0?orig_hash[c][sys]:cats[c].hashes[v];
+     if(*(int*)(e+12)!=want_id||*(unsigned*)(e+16)!=want_hash){
+       plat_log("unit table: %s cat=%d sys=%d specific %d->%d hash %08X->%08X (%s)\\n",
+         cats[c].key,cats[c].cat,sys,*(int*)(e+12),want_id,*(unsigned*)(e+16),want_hash,why);
+       *(int*)(e+12)=want_id; *(unsigned*)(e+16)=want_hash; } } }
+}
+static DWORD WINAPI unit_table_thread(LPVOID){
+ for(;;){ apply_unit_table("watchdog"); Sleep(500); } }
 extern "C" __declspec(dllexport) int FH4PlatformPowerUnit(){
  return FH4PlatformIniInt("mods.ini","settings","modscommand_powerunits",0); }
 extern "C" __declspec(dllexport) void FH4PlatformSetPowerUnit(int unit){
- if(unit<0)unit=0; if(unit>2)unit=2;
+ if(unit<0)unit=0; if(unit>3)unit=3;
  FH4PlatformIniSetInt("mods.ini","settings","modscommand_powerunits",unit);
- plat_log("power unit set: %d (0 hp 1 kW 2 PS)\n",unit); }
+ plat_log("power unit set: %d (0 Default 1 hp 2 kW 3 PS)\n",unit); apply_unit_table("power setter"); }
 extern "C" __declspec(dllexport) double FH4PlatformConvertPower(double hp){
  int u=FH4PlatformPowerUnit();
- return u==1?hp*0.745699872:u==2?hp*1.013869665:hp; }
+ return u==2?hp*0.745699872:u==3?hp*1.013869665:hp; }
+// 5.1.9: speed/torque units beside power, all three as native rows
+// in HUD & Gameplay under Units (own descriptors cloned from Units,
+// prepended to the HUD owner list; mediapc A_HUDOptions override
+// adds the rows). Storage mods.ini [settings].
+extern "C" __declspec(dllexport) int FH4PlatformSpeedUnit(){
+ return FH4PlatformIniInt("mods.ini","settings","modscommand_speedunits",0); }
+extern "C" __declspec(dllexport) void FH4PlatformSetSpeedUnit(int unit){
+ if(unit<0)unit=0; if(unit>2)unit=2;
+ FH4PlatformIniSetInt("mods.ini","settings","modscommand_speedunits",unit);
+ plat_log("speed unit set: %d (0 Default 1 km/h 2 mph)\n",unit); apply_unit_table("speed setter"); }
+extern "C" __declspec(dllexport) double FH4PlatformConvertSpeed(double kmh){
+ return FH4PlatformSpeedUnit()==2?kmh*0.621371192:kmh; }
+extern "C" __declspec(dllexport) int FH4PlatformTorqueUnit(){
+ return FH4PlatformIniInt("mods.ini","settings","modscommand_torqueunits",0); }
+extern "C" __declspec(dllexport) void FH4PlatformSetTorqueUnit(int unit){
+ if(unit<0)unit=0; if(unit>2)unit=2;
+ FH4PlatformIniSetInt("mods.ini","settings","modscommand_torqueunits",unit);
+ plat_log("torque unit set: %d (0 Default 1 Nm 2 lb-ft)\n",unit); apply_unit_table("torque setter"); }
+extern "C" __declspec(dllexport) double FH4PlatformConvertTorque(double nm){
+ return FH4PlatformTorqueUnit()==2?nm*0.737562149:nm; }
+struct UnitDesc{ unsigned char bytes[0x80]; const char* name; const char* key; int maxv; };
+static UnitDesc g_unit_descs[3]={
+ {{},"SpeedUnit","modscommand_speedunits",2},
+ {{},"PowerUnit","modscommand_powerunits",3},
+ {{},"TorqueUnit","modscommand_torqueunits",2}};
+template<int N> static void* unit_getter(void* out,void*,void* obj){
+ int v=FH4PlatformIniInt("mods.ini","settings",g_unit_descs[N].key,0);
+ if(v<0)v=0; if(v>g_unit_descs[N].maxv)v=g_unit_descs[N].maxv;
+ { static volatile LONG logged[3]={}; if(InterlockedExchange(&logged[N],1)==0) plat_log("unit row getter %s obj=%p value=%d (first call)\n",g_unit_descs[N].name,obj,v); }
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*BoxFn)(void*,int*); return ((BoxFn)(base+0x697AD0))(out,&v); }
+template<int N> static void unit_setter(void*,void* obj,void* boxed){
+ int v=(boxed&&!IsBadReadPtr(boxed,0x24))?*(int*)((char*)boxed+0x20):-1;
+ plat_log("unit row setter %s obj=%p boxed=%p value=%d\n",g_unit_descs[N].name,obj,boxed,v);
+ if(v<0)return; if(v>g_unit_descs[N].maxv)v=g_unit_descs[N].maxv;
+ FH4PlatformIniSetInt("mods.ini","settings",g_unit_descs[N].key,v); apply_unit_table(g_unit_descs[N].name); }
+static DWORD WINAPI unit_desc_thread(LPVOID){
+ // Wait for HUD descriptor init (Units getter non-null), then clone
+ // Units descriptor x3, rename, prepend to HUD owner property list
+ // (owner 0x7F0BA90, head at +0x40). No game calls while waiting.
+ ULONGLONG t0=GetTickCount64();
+ for(;;){
+  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+  void* units_getter=*(void**)(base+0x7F0DF70+0x40);
+  void* owner=base+0x7F0BA90;
+  void* head=*(void**)((char*)owner+0x40);
+  if(units_getter&&head==(void*)(base+0x7F0F170)){
+   void* getters[3]={(void*)unit_getter<0>,(void*)unit_getter<1>,(void*)unit_getter<2>};
+   void* setters[3]={(void*)unit_setter<0>,(void*)unit_setter<1>,(void*)unit_setter<2>};
+   for(int i=0;i<3;i++){
+    memcpy(g_unit_descs[i].bytes,base+0x7F0DF70,0x80);
+    unsigned char* d=g_unit_descs[i].bytes;
+    *(void**)(d+0x00)=d+0x20;
+    *(void**)(d+0x08)=head;
+    *(unsigned*)(d+0x10)=0x80004101+i*2;
+    *(void**)(d+0x40)=getters[i];
+    *(void**)(d+0x48)=setters[i];
+    *(const char**)(d+0x58)=g_unit_descs[i].name;
+    *(unsigned*)(d+0x78)=0x80004100+i*2;
+    head=d;
+   }
+   *(void**)((char*)owner+0x40)=head;
+   plat_log("unit descriptors registered after %llums: SpeedUnit/PowerUnit/TorqueUnit prepended to HUD owner list (ids 0x80004100/02/04)\n",
+     (unsigned long long)(GetTickCount64()-t0));
+   return 0;
+  }
+  if(GetTickCount64()-t0>120000){ plat_log("unit descriptors TIMEOUT 120s, HUD unit rows will not bind\n"); return 0; }
+  Sleep(5);
+ }
+}
 static int g_assume_online=0;
 extern "C" __declspec(dllexport) int FH4PlatformIsOnline(){ return g_assume_online; }
 extern "C" __declspec(dllexport) void FH4PlatformLog(const char* mod, const char* msg) {
@@ -492,6 +1125,7 @@ extern "C" __declspec(dllexport) void FH4PlatformHotkeyEx(const char* mod,int vk
     g_hotkeys.push_back({vk,cb,mod,false,modifiers});
     plat_log("hotkey registered: %s vk=0x%02X modifiers=%d\n",mod,vk,modifiers);
 }
+extern "C" __declspec(dllexport) unsigned FH4PlatformPadButtons();
 static DWORD WINAPI hotkey_thread(LPVOID) {
     for (;;) {
         Sleep(30);
@@ -508,6 +1142,11 @@ static DWORD WINAPI hotkey_thread(LPVOID) {
             if (down && !h.down && h.cb) h.cb();
             h.down = down;
         }
+        { unsigned pad=FH4PlatformPadButtons();
+          for(auto&c:g_pad_chords){
+            bool down=(pad&c.chord)==c.chord;
+            if(down&&!c.down&&c.cb)c.cb(c.user);
+            c.down=down; } }
     }
 }
 // Crash report: log exception + module, then let default handling run.
@@ -571,11 +1210,9 @@ static DWORD WINAPI command_pipe_thread(LPVOID){
     char buf[512]={0}; DWORD r=0;
     if(ReadFile(pipe,buf,sizeof(buf)-1,&r,nullptr)&&r){
       buf[r]=0; while(r&&(buf[r-1]=='\n'||buf[r-1]=='\r'||buf[r-1]==' '))buf[--r]=0;
-      std::string reply;
-      if(!strcmp(buf,"list")){ reply="commands:";
-        for(auto&kv:g_commands)reply+=" "+kv.first; }
-      else if(FH4PlatformRunCommand(buf)) reply="ok";
-      else reply="error: unknown command";
+      char rbuf[4096]={0};
+      FH4PlatformRunCommandEx(buf,rbuf,sizeof rbuf);
+      std::string reply=rbuf;
       DWORD w=0; WriteFile(pipe,reply.c_str(),(DWORD)reply.size(),&w,nullptr);
       plat_log("command pipe: '%s' -> %s\n",buf,reply.c_str());
     }
@@ -606,7 +1243,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.1.8 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.1.9 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -811,13 +1448,13 @@ static void ensure_mods_ini(){
                 "sellcar=1\nfitmentplus=1\n"
                 "[settings]\nautoshow_all=1\nliverymod_log=1\n"
                 "probe_verbose=1\nupdates_on_start=1\n"
-                "modscommand_powerunits=0\nsellcar_pricepercent=100\n"
+                "modscommand_powerunits=0\nmodscommand_speedunits=0\n"
+                "modscommand_torqueunits=0\nsellcar_pricepercent=100\n"
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.8\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.9\n"
                 "[rows]\n"
-                "modscommand_powerunits=Power Unit|2|hp;kW;PS\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
       plat_log("mods.ini missing: wrote shipped defaults (6 mods, toggles at default)\n");
@@ -835,8 +1472,26 @@ static void ensure_mods_ini(){
   // Price Percent slider (the shipped real slider row). Overwrite
   // a stale declaration form; add missing [settings] defaults
   // only, never overwrite a user value.
+  // 5.1.9: Power Unit moved to HUD & Gameplay under Units; delete
+  // its Mods-page [rows] declaration, keep the [settings] value.
+  if(present(L"rows",L"modscommand_powerunits")){
+    WritePrivateProfileStringW(L"rows",L"modscommand_powerunits",nullptr,ini.c_str());
+    plat_log("mods.ini merge: removed [rows] modscommand_powerunits (Power Unit now in HUD & Gameplay under Units)\n");
+    changes++; }
+  // 5.1.9 Default option shifts unit values (power 0 hp -> 1 hp);
+  // migrate once, guarded by units_v2 flag.
+  if(!present(L"settings",L"modscommand_units_v2")){
+    if(present(L"settings",L"modscommand_powerunits")){
+      int old=_wtoi(buf);
+      wchar_t nv[16]; _snwprintf(nv,16,L"%d",old+1);
+      WritePrivateProfileStringW(L"settings",L"modscommand_powerunits",nv,ini.c_str());
+      plat_log("mods.ini merge: migrated powerunits %d -> %d (Default option added)\n",old,old+1); changes++; }
+    WritePrivateProfileStringW(L"settings",L"modscommand_units_v2",L"1",ini.c_str()); changes++; }
+  for(auto k:{L"modscommand_powerunits",L"modscommand_speedunits",L"modscommand_torqueunits"})
+    if(!present(L"settings",k)){
+      WritePrivateProfileStringW(L"settings",k,L"0",ini.c_str());
+      plat_log("mods.ini merge: added missing [settings] %ls=0\n",k); changes++; }
   const struct{const wchar_t* key; const wchar_t* decl; const wchar_t* def;} shipped_rows[]={
-    {L"modscommand_powerunits",L"Power Unit|2|hp;kW;PS",L"0"},
     {L"sellcar_pricepercent",L"Sell Price Percent|1|10|100|5",L"100"}};
   for(auto& r:shipped_rows){
     if(!present(L"rows",r.key)||wcscmp(buf,r.decl)!=0){
@@ -845,9 +1500,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.8")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.8",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.8\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.9")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.9",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.9\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -885,12 +1540,14 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.1.8 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.1.9 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
         HANDLE hb = CreateThread(nullptr, 0, heartbeat_thread, nullptr, 0, nullptr); if (hb) CloseHandle(hb);
         HANDLE mt = CreateThread(nullptr, 0, mediapc_thread, nullptr, 0, nullptr); if (mt) CloseHandle(mt);
+        HANDLE ut = CreateThread(nullptr, 0, unit_desc_thread, nullptr, 0, nullptr); if (ut) CloseHandle(ut); // 5.1.9 HUD unit rows
+        HANDLE uw = CreateThread(nullptr, 0, unit_table_thread, nullptr, 0, nullptr); if (uw) CloseHandle(uw); // 5.1.9 unit table patch
         HANDLE ot = CreateThread(nullptr, 0, own_register_thread, nullptr, 0, nullptr); if (ot) CloseHandle(ot); // 4.8.5 early behavior registration, beat stateflow parse
         HANDLE mh = CreateThread(nullptr, 0, mgr_hook_thread, nullptr, 0, nullptr); if (mh) CloseHandle(mh); // 4.8.9 scene-manager slot5 hook for scene 1000
         HANDLE t = CreateThread(nullptr, 0, probe_thread, nullptr, 0, nullptr);
@@ -1307,10 +1964,10 @@ template<int N> static void* own_trans_type(){ return g_own_pages[N]->type; }
 static void refresh_own_page_vt(OwnPage* pg){
  if(!pg->page_vt||!g_own_base)return;
  void** hud=(void**)(g_own_base+0x508C950);
- if(pg->page_vt[176]!=hud[176]||pg->page_vt[182]!=hud[182]){
-   plat_log("own page %s vt refresh slot176 %p->%p slot182 %p->%p\n",pg->name.c_str(),
-     pg->page_vt[176],hud[176],pg->page_vt[182],hud[182]);
-   pg->page_vt[176]=hud[176]; pg->page_vt[182]=hud[182]; }
+ if(pg->page_vt[176]!=hud[176]||pg->page_vt[177]!=hud[177]||pg->page_vt[182]!=hud[182]){
+   plat_log("own page %s vt refresh slot176 %p->%p slot177 %p->%p slot182 %p->%p\n",pg->name.c_str(),
+     pg->page_vt[176],hud[176],pg->page_vt[177],hud[177],pg->page_vt[182],hud[182]);
+   pg->page_vt[176]=hud[176]; pg->page_vt[177]=hud[177]; pg->page_vt[182]=hud[182]; }
 }
 template<int N> static void* own_page_factory(void** out){
  OwnPage* pg=g_own_pages[N];
@@ -1655,7 +2312,7 @@ static DWORD WINAPI mediapc_thread(LPVOID){ set_stage("platform","mediapc-gen-st
  // so the real HUD page is vanilla again.
  // Delete stale borrowed files from earlier packages so they cannot load.
  {
-  const wchar_t* stale[]={L"A_HUDOptions.xaml",L"A_PauseOptions.xaml",L"A_AudioOptions.xaml",L"A_AssistOptions.xaml",
+  const wchar_t* stale[]={L"A_PauseOptions.xaml",L"A_AudioOptions.xaml",L"A_AssistOptions.xaml",
    L"A_AccessibilityOptions.xaml",L"A_VideoOptions.xaml",L"A_PCVideoOptions.xaml",
    L"A_AdvancedControllerOptions.xaml",L"A_OnlineEventOptions.xaml",L"A_GameOptions.xaml"};
   for(auto s:stale){ std::wstring p=m+L"\\UI\\Scenes\\Anthem\\"+s;
@@ -1663,6 +2320,8 @@ static DWORD WINAPI mediapc_thread(LPVOID){ set_stage("platform","mediapc-gen-st
    else if(GetLastError()!=ERROR_FILE_NOT_FOUND) plat_log("mediapc stale borrowed XAML delete FAILED: %ls err=%lu\n",s,GetLastError()); }
  }
  write_if_missing(m+L"\\UI\\Scenes\\Anthem\\A_PauseMenu.xaml",kPauseMenu,sizeof(kPauseMenu));
+ // 5.1.9: HUD & Gameplay with Speed/Power/Torque Unit rows under Units
+ write_if_missing(m+L"\\UI\\Scenes\\Anthem\\A_HUDOptions.xaml",kHudOptions,sizeof(kHudOptions));
  generate_mods_page(m);
  // ForceSolo DISABLED in 4.2.4: both network stateflow overrides hung loading.
  // Default off, no override is ever written; stale files are deleted on startup.
@@ -1683,6 +2342,7 @@ static DWORD WINAPI mediapc_thread(LPVOID){ set_stage("platform","mediapc-gen-st
  set_stage("platform","mediapc-gen-end idle"); return 0;
 }
 static void hot_reload(){
+ InterlockedExchange(&g_is_reloading,1);
  plat_log("hot reload (F9) requested\n");
  // 5.1.3: drop callback pointers into mod DLLs before unloading, or
  // the next hotkey/command/row-write calls freed code. 5.1.4: only
@@ -1719,6 +2379,7 @@ static void hot_reload(){
   if(lm.handle){auto init=(void(*)(const char*))GetProcAddress(lm.handle,"FH4ModInit");
    if(init){char b[MAX_PATH];WideCharToMultiByte(CP_UTF8,0,g_mods_dir.c_str(),-1,b,MAX_PATH,nullptr,nullptr);init(b);}}
  }
+ InterlockedExchange(&g_is_reloading,0);
 }
 // Update check (5.1.3): GitHub releases/latest per registered repo
 // plus the platform repo, on a worker thread (never blocks the game).
@@ -1848,7 +2509,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.8"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.9"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -1865,6 +2526,46 @@ extern "C" __declspec(dllexport) void FH4PlatformIniSetInt(const char* file,cons
  std::wstring sec(section,section+strlen(section)), k(key,key+strlen(key));
  wchar_t buf[32]; _snwprintf(buf,32,L"%d",v);
  WritePrivateProfileStringW(sec.c_str(),k.c_str(),buf,ini.c_str()); }
+// 5.1.9 float ini helpers (FH3 parity): invariant '.' decimal,
+// %.6g write, strtod read, missing/invalid returns default.
+extern "C" __declspec(dllexport) double FH4PlatformIniFloat(const char* file,const char* section,const char* key,double def){
+ std::wstring ini=g_mods_dir+L"\\"+std::wstring(file,file+strlen(file));
+ std::wstring sec(section,section+strlen(section)), k(key,key+strlen(key));
+ wchar_t buf[64];
+ if(GetPrivateProfileStringW(sec.c_str(),k.c_str(),L"",buf,64,ini.c_str())==0)return def;
+ wchar_t* e=nullptr; double v=_wcstod_l(buf,&e,_create_locale(LC_ALL,"C"));
+ return (e==buf||*e||v!=v||v>1e308||v<-1e308)?def:v; }
+extern "C" __declspec(dllexport) void FH4PlatformIniSetFloat(const char* file,const char* section,const char* key,double v){
+ std::wstring ini=g_mods_dir+L"\\"+std::wstring(file,file+strlen(file));
+ std::wstring sec(section,section+strlen(section)), k(key,key+strlen(key));
+ wchar_t buf[64]; _snwprintf_l(buf,64,L"%.6g",_create_locale(LC_ALL,"C"),v);
+ WritePrivateProfileStringW(sec.c_str(),k.c_str(),buf,ini.c_str()); }
+// 5.1.9 controller button API (FH3 parity): XInput mask OR-ed
+// across slots 0-3, foreground-gated. Button ids are the XINPUT
+// wButtons bits (A=0x1000 B=0x2000 X=0x4000 Y=0x8000 LB=0x0100
+// RB=0x0200 Back=0x0020 Start=0x0010 DPadUp=0x0001 Down=0x0002
+// Left=0x0004 Right=0x0008 LThumb=0x0040 RThumb=0x0080).
+// Pressed = edge since last Pressed query for that button.
+extern "C" __declspec(dllexport) unsigned FH4PlatformPadButtons(){
+ HWND fg=GetForegroundWindow(); DWORD pid=0;
+ if(fg)GetWindowThreadProcessId(fg,&pid);
+ if(pid!=GetCurrentProcessId())return 0;
+ unsigned buttons=0;
+ for(DWORD slot=0;slot<4;slot++){ XINPUT_STATE st{};
+   if(XInputGetState(slot,&st)==ERROR_SUCCESS)buttons|=st.Gamepad.wButtons; }
+ return buttons; }
+extern "C" __declspec(dllexport) int FH4PlatformPadButtonDown(unsigned button){
+ return (FH4PlatformPadButtons()&button)!=0; }
+extern "C" __declspec(dllexport) int FH4PlatformPadButtonPressed(unsigned button){
+ // Per-button edge state: two mods polling different buttons
+ // must not steal each other's edges.
+ static volatile LONG prev[16]={};
+ unsigned now=FH4PlatformPadButtons();
+ int pressed=0;
+ for(int i=0;i<16;i++){ unsigned bit=1u<<i;
+   unsigned was=(unsigned)InterlockedExchange(&prev[i],(now&bit)?1:0);
+   if((button&bit)&&(now&bit)&&!was)pressed=1; }
+ return pressed; }
 extern "C" __declspec(dllexport) void* FH4PlatformHookVtableSlot(unsigned vtable_rva,int slot,void* fn){
  register_hook("vtable-slot",((unsigned long long)vtable_rva<<16)|(unsigned)slot,fn);
  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
@@ -1899,6 +2600,9 @@ extern "C" __declspec(dllexport) void* FH4PlatformBoxBool(void* out,int v){
  if(obj) InterlockedIncrement((LONG*)((char*)obj+8));
  if(out) *(void**)out=obj;
  return out; }
+extern "C" __declspec(dllexport) void* FH4PlatformBoxFloat(void* out,float v){
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*BoxFn)(void*,float*); return ((BoxFn)(base+0x52DF20))(out,&v); }
 extern "C" __declspec(dllexport) void FH4PlatformRaiseProperty(void* ds,unsigned rva){
  if(!ds)return;
  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
@@ -2162,6 +2866,15 @@ static volatile LONG g_pending_a=0,g_pending_b=0;
 // creation or immediately in set_view for in-page switches.
 static volatile LONG g_return_sel=0;
 static volatile LONG g_pending_focus=0,g_focus_group=0,g_focus_prop=0;
+// 5.1.9: focus set is rejected while the target row is still
+// Collapsed (DataTrigger visibility re-eval is queued after the
+// raise; 5.1.8 log: submenu FindName elem=X but focus stayed on
+// the Installed row, out2.b != elem, every A-enter). Pending
+// focus therefore survives a failed attempt and retries on the
+// UI thread (slot182 input) until it lands or the deadline
+// passes. Success is out2.b == elem, never assumed.
+static volatile ULONGLONG g_focus_deadline=0;
+static volatile LONG g_focus_attempts=0;
 // 5.1.7 exit watchdog: slot164 only queues "back"; if own page still
 // receives input >1500ms later transition failed, recover in place.
 static void* g_exit_page=nullptr; static volatile LONG g_exit_prev_view=0,g_exit_prev_sel=0;
@@ -2214,7 +2927,7 @@ static void raise_all(){
 // elem+0x80 subobject vt[3], focus set 0x3CD40D0(&out2,elem+0x80)
 // with refcount release on out2.second. UI thread only: called
 // from set_view (slot182/handler) and slot176, never poll.
-static void focus_row(void* page,int group,int prop,const char* why){
+static bool focus_row(void* page,int group,int prop,const char* why){
  char name[64];
  if(group==0&&prop==0)_snprintf(name,sizeof name,"FirstItem");
  else _snprintf(name,sizeof name,"ModsRow_%d_%d",group,prop);
@@ -2223,7 +2936,7 @@ static void focus_row(void* page,int group,int prop,const char* why){
  if(!page||IsBadReadPtr(page,0x1A0)||*(int*)((char*)page+0x198)!=1000){
    mclg("focus %s skipped: page not own Mods page (scene=%d)\n",name,
      page&&!IsBadReadPtr(page,0x1A0)?*(int*)((char*)page+0x198):-1);
-   return; }
+   return false; }
  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
  typedef void* (*StrCtorFn)(void*,const char*,long long);
  typedef void (*StrDtorFn)(void*);
@@ -2241,23 +2954,48 @@ static void focus_row(void* page,int group,int prop,const char* why){
    if(!ok)elem=nullptr;
  } else if(elem){ mclg("focus %s elem bad ptr, skipped\n",name); elem=nullptr; }
  ((StrDtorFn)(base+0x3C26DE0))(strbuf);
- if(!elem){ mclg("focus %s FAILED: element not found/typecheck, focus unchanged\n",name); return; }
+ if(!elem){ mclg("focus %s FAILED: element not found/typecheck, focus unchanged\n",name); return false; }
  void* sub=(char*)elem+0x80;
  void** vt=*(void***)sub;
  mclg("focus %s elem+0x80 vt=%p vt3=%p, calling vt[3] + focus set 0x3CD40D0\n",
    name,(void*)vt,vt?vt[3]:nullptr);
  if(!vt||IsBadReadPtr(vt,0x20)||!vt[3]){
-   mclg("focus %s FAILED: bad subobject vtable\n",name); return; }
+   mclg("focus %s FAILED: bad subobject vtable\n",name); return false; }
  typedef void (*Vt3Fn)(void*); ((Vt3Fn)vt[3])(sub);
  struct{void* a; void* b;} out2={nullptr,nullptr};
  typedef void* (*FocusFn)(void*,void*);
  ((FocusFn)(base+0x3CD40D0))(&out2,sub);
- mclg("focus %s set done out2=%p/%p\n",name,out2.a,out2.b);
+ bool landed=(out2.b==elem);
+ mclg("focus %s set done out2=%p/%p elem=%p landed=%d isvisible_bit22=%d viscache70=0x%X%s\n",name,out2.a,out2.b,elem,(int)landed,
+   (int)((*(unsigned*)((char*)elem+0xC0)>>22)&1),*(unsigned*)((char*)elem+0x70),
+   landed?"":" (focus did NOT move: target not yet Visible/focusable, will retry)");
  if(out2.b&&!IsBadReadPtr(out2.b,16)){
    if(--*(int*)((char*)out2.b+8)==0){
      typedef void (*ReleaseFn)(void*);
      ((ReleaseFn)(base+0x4B0570))(out2.b);
      mclg("focus %s refcount released to zero\n",name); } }
+ return landed;
+}
+// 5.1.9 retry a pending focus request on the UI thread. Called
+// from slot182 (any pressed action on the own page) before the
+// action is handled, so the first navigation press after entering
+// a submenu first lands focus on the Enabled row, then moves.
+static void retry_pending_focus(void* page,const char* why){
+ if(!g_pending_focus)return;
+ if(!page||IsBadReadPtr(page,0x1A0)||*(int*)((char*)page+0x198)!=1000||g_view<0){
+   InterlockedExchange(&g_pending_focus,0);
+   mclg("focus retry dropped (%s): page/view no longer own Mods page view=%ld\n",why,(long)g_view);
+   return; }
+ long attempt=InterlockedIncrement(&g_focus_attempts);
+ if(focus_row(page,(int)g_focus_group,(int)g_focus_prop,why)){
+   InterlockedExchange(&g_pending_focus,0);
+   mclg("focus retry landed attempt=%ld (%s) view=%ld sel=%ld\n",attempt,why,(long)g_view,(long)g_sel);
+   return; }
+ if(GetTickCount64()>g_focus_deadline){
+   InterlockedExchange(&g_pending_focus,0);
+   mclg("focus retry GAVE UP attempt=%ld (%s): deadline passed, focus still not on group=%ld prop=%ld view=%ld\n",
+     attempt,why,(long)g_focus_group,(long)g_focus_prop,(long)g_view);
+ } else mclg("focus retry attempt=%ld not landed yet (%s), pending kept\n",attempt,why);
 }
 static void set_view(long v,const char* why,ULONGLONG arm_ms=0,long sel=0){
  clear_pending("set_view");
@@ -2272,14 +3010,20 @@ static void set_view(long v,const char* why,ULONGLONG arm_ms=0,long sel=0){
    int group=view_group(v);
    InterlockedExchange(&g_focus_group,group);
    InterlockedExchange(&g_focus_prop,(LONG)sel);
+   InterlockedExchange(&g_focus_attempts,0);
+   g_focus_deadline=GetTickCount64()+3000;
    InterlockedExchange(&g_pending_focus,1);
    // In-page switch (slot182, UI thread): own page already
    // exists, focus now. Page-open switch (handler): g_svc_page
    // is not the own page yet, slot176 consumes the pending flag.
    if(g_svc_page&&!IsBadReadPtr(g_svc_page,0x1A0)&&
       *(int*)((char*)g_svc_page+0x198)==1000){
-     InterlockedExchange(&g_pending_focus,0);
-     focus_row(g_svc_page,group,(int)sel,why); }
+     // 5.1.9: immediate attempt usually fails on A-enter (row
+     // still Collapsed); pending stays for slot182 retry.
+     if(focus_row(g_svc_page,group,(int)sel,why))
+       InterlockedExchange(&g_pending_focus,0);
+     else mclg("focus pending kept after immediate attempt group=%d prop=%ld, slot182 will retry (%s)\n",
+       group,sel,why); }
    else mclg("focus pending group=%d prop=%ld, slot176 will consume (%s)\n",
      group,sel,why);
  } }
@@ -2522,12 +3266,22 @@ static void slot182(void* page,unsigned action,int pressed){
      disarm_exit_watchdog("recovered"); clear_pending("exit recovery");
      install_rows(); InterlockedExchange(&g_view,pv); InterlockedExchange(&g_sel,ps);
      g_arm_tick=GetTickCount64(); raise_all();
-     focus_row(page,view_group(pv),(int)ps,"exit watchdog recovery");
+     InterlockedExchange(&g_focus_group,view_group(pv));
+     InterlockedExchange(&g_focus_prop,(LONG)ps);
+     InterlockedExchange(&g_focus_attempts,0);
+     g_focus_deadline=GetTickCount64()+3000;
+     InterlockedExchange(&g_pending_focus,1);
+     if(focus_row(page,view_group(pv),(int)ps,"exit watchdog recovery"))
+       InterlockedExchange(&g_pending_focus,0);
      return; } }
  if(own&&pressed==1&&g_restart_prompted&&g_restart_dirty&&ab){
    clear_pending("restart prompt open");
    mclg("slot182 action=0x%X ignored behind restart prompt (vanilla only)\n",action);
    if(g_orig182)g_orig182(page,action,pressed); return; }
+ // 5.1.9: land pending submenu focus before handling this press
+ // (visibility has applied by now); A/B view switches below set a
+ // fresh pending request of their own.
+ if(own&&pressed==1)retry_pending_focus(page,"slot182 retry");
  long pend_a=(own&&pressed==1&&action==0xF4240)?InterlockedExchange(&g_pending_a,0):0;
  long pend_b=(own&&pressed==1&&action==0xF423F)?InterlockedExchange(&g_pending_b,0):0;
  if(action==0xF4240&&pressed==1&&own&&g_view==0&&
@@ -2566,11 +3320,22 @@ static void slot176(void* page){
  if(g_view>=0&&page&&*(int*)((char*)page+0x198)==1000){ raise_all();
    // 5.1.8: consume pending focus request from set_view (page
    // open path; in-page switches focus immediately in set_view).
-   if(InterlockedExchange(&g_pending_focus,0))
-     focus_row(page,(int)g_focus_group,(int)g_focus_prop,"slot176 pending focus");
+   if(g_pending_focus){
+     if(focus_row(page,(int)g_focus_group,(int)g_focus_prop,"slot176 pending focus"))
+       InterlockedExchange(&g_pending_focus,0);
+     else mclg("slot176 focus not landed, pending kept for slot182 retry\n"); }
    else mclg("slot176 no pending focus request\n"); }
  else if(g_view>=0)mclg("slot176 raise skipped: scene=%d not own page\n",
    page?*(int*)((char*)page+0x198):-1); }
+typedef void (*Slot177Fn)(void*); static Slot177Fn g_orig177=nullptr;
+// 5.1.9: per-frame Update (vanilla deferred-focus precedent:
+// slot177 override counts down ~5 frames then calls slot148).
+// Retry pending focus here so submenu Enabled highlights with
+// no user input; slot182 retry stays as fallback.
+static void slot177(void* page){
+ if(g_orig177)g_orig177(page);
+ if(g_pending_focus&&g_view>=0&&page&&*(int*)((char*)page+0x198)==1000)
+   retry_pending_focus(page,"slot177 retry"); }
 static volatile LONG g_row_logged[12]={};
 static void* row_getter(void* out,void* desc,void* obj){
  int i=desc_index(kRowDesc,kRowPool,desc); if(i>=0)capture_ds(obj,"row getter");
@@ -2716,13 +3481,14 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.1.8 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.1.9 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
  FH4PlatformBindCommand(0x7F206F0,h_all);       // PhotoMode
  g_orig176=(Slot176Fn)FH4PlatformHookVtableSlot(0x508C950,176,(void*)slot176);
  g_orig182=(Slot182Fn)FH4PlatformHookVtableSlot(0x508C950,182,(void*)slot182);
+ g_orig177=(Slot177Fn)FH4PlatformHookVtableSlot(0x508C950,177,(void*)slot177);
  g_orig_invoke=(InvokeFn)FH4PlatformHookVtableSlot(0x5045C00,2,(void*)platform_invoke_hook);
  mclg("early binding installed: 4 command descriptors + HUD page slots 176/182 orig176=%p orig182=%p\n",
    (void*)g_orig176,(void*)g_orig182);

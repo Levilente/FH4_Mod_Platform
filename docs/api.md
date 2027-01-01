@@ -252,8 +252,12 @@ from Installed/All/Updates/About exits the page via vanilla slot164.
 - `FH4PlatformAddString/GetString`: platform string registry.
   Game string-table insertion remains unproven; `MakeLoc` (shipped
   keys) and `MakeLiteral` (literal text) are the proven routes.
-- `FH4PlatformPowerUnit/SetPowerUnit/ConvertPower`: hp/kW/PS
-  preference persisted as `modscommand_powerunits`, conversion for
+- `FH4PlatformSpeedUnit/PowerUnit/TorqueUnit` (+Set/Convert):
+  km/h-mph, hp/kW/PS, Nm/lb-ft preferences persisted as
+  `modscommand_speedunits/powerunits/torqueunits`; native rows
+  in HUD & Gameplay under Units since 5.1.9 (own descriptors
+  cloned from Units, prepended to the HUD owner list, mediapc
+  A_HUDOptions override), NOT on the Mods page. Conversion for
   platform/mod displays. Intercepting vanilla power readouts is not
   proven yet and is not faked.
 - Offline-only mods: declare `[offline] mymod=1` in mods.ini; loader
@@ -430,9 +434,14 @@ selection, B-from-settings returns to it, focus is set with the
 exact vanilla slot148 recipe (FindName `0x3BEA230`, name ctor
 `0x3C25520`/destroy `0x3C26DE0`, typecheck
 `0x3B41120(elem, 0x3C15E80(0))`, `elem+0x80` vt[3], focus set
-`0x3CD40D0`), UI thread only, pending flag consumed by slot176
-on page open and immediately on in-page switches, exit watchdog
-recovery re-focuses, every attempt logs.
+`0x3CD40D0`), UI thread only. 5.1.9: the focus set is rejected
+while the target row is still Collapsed (DataTrigger Visibility
+re-evaluation is queued after the raise; 5.1.8 log proof: every
+submenu A-enter left focus on the collapsed Installed row), so
+success is `out2.b == elem`, never assumed; a failed attempt
+keeps the pending request and slot182 retries it on the next
+input press (3 s deadline), exit watchdog recovery re-focuses,
+every attempt logs `landed=`.
 
 Slider rows (type 1) render as vanilla sliders:
 `[rows] mymod_key=Label|1|min|max|step` (step optional, old
@@ -445,9 +454,30 @@ slider: Sell Car `Sell Price Percent` 10..100 step 5, default
 100 (unchanged price; read fresh at sell confirm). Choice rows
 (type 2): `[rows] mymod_key=Label|2|hp;kW;PS`, literal ArrayList
 ItemsSource of System:String items, index clamps to item count,
-absent key defaults to 0. Power Unit row is re-added under Mods
-Page (removed in 5.1.4 when only On/Off could render). All
+absent key defaults to 0. All
 settings view uses the same emitters. Failure mode if AVUI
 rejects a literal collection/slider binding is an empty/dead
 row; the log names the write/clamp either way. Awaiting in-game
 proof like every build since 5.1.0; 5.1.7 zip is the rollback.
+
+## 5.1.9 additions
+
+- Submenu focus: slot177 per-frame retry (vanilla deferred-focus
+  precedent) + slot182 fallback; success is `out2.b == elem`,
+  IsVisible bit22 logged per attempt.
+- HUD unit rows under Units: Speed/Power/Torque with Default
+  option, own descriptors (ids 0x80004100+) cloned from Units,
+  mediapc A_HUDOptions override, Power Unit removed from Mods
+  page. Vanilla readouts follow via unit-system table patch
+  (categories 14/16/17, systems 0/1/2, watchdog re-assert,
+  Default restores originals).
+- Upgrade bridge: `FH4PlatformRegisterUpgrade` new slots/types,
+  any mod any number (docs/upgrade-bridge.md).
+- Tuning rows: `FH4PlatformAddTuningRow` selectable page
+  (tires/gearing/alignment/antirollbars/springs/damping/aero/
+  brakes/differential), unknown page rejects loudly with no
+  fallback, per-car platform-tuning.ini, visible callback.
+- FH3 parity plumbing: GameDir, WaitForGame/Code, IsReloading,
+  interface versioning, command args/help/reply, pad chords,
+  notices, session log path ex, OpenUrl, float ini, pad buttons
+  (docs/fh3-parity.md for the full table and blockers).

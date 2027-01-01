@@ -1,4 +1,4 @@
-// FH4 Mod Platform API (5.1.8, API version 2).
+// FH4 Mod Platform API (5.1.9, API version 2).
 // Mods are DLLs in fh4-mods/ exporting FH4ModInit(const char* mods_dir)
 // and optionally FH4ModShutdown() (F9 hot reload). Link against the
 // platform import library (dinput8.dll exports below); the platform is
@@ -15,7 +15,7 @@
 extern "C" {
 
 // ---- identity / registry / logging / stage -------------------------------
-const char* FH4PlatformVersion();          // e.g. "5.1.8"
+const char* FH4PlatformVersion();          // e.g. "5.1.9"
 int         FH4PlatformApiVersion();       // 2
 const char* FH4PlatformModsDir();          // absolute fh4-mods path
 void FH4PlatformRegister(const char* name, const char* version);
@@ -30,6 +30,19 @@ void FH4PlatformSettingSetInt(const char* mod, const char* key, int v);
 // Any ini file in fh4-mods (e.g. "mods.ini"), section/key, int value.
 int  FH4PlatformIniInt(const char* file, const char* section, const char* key, int def);
 void FH4PlatformIniSetInt(const char* file, const char* section, const char* key, int v);
+// Float ini helpers (5.1.9, FH3 parity): invariant '.' decimal,
+// %.6g on write; missing/invalid returns the default.
+double FH4PlatformIniFloat(const char* file, const char* section, const char* key, double def);
+void FH4PlatformIniSetFloat(const char* file, const char* section, const char* key, double v);
+// Controller buttons (5.1.9, FH3 parity): XInput wButtons mask
+// OR-ed across slots 0-3, foreground-gated (0 when alt-tabbed).
+// Button ids: A 0x1000, B 0x2000, X 0x4000, Y 0x8000, LB 0x0100,
+// RB 0x0200, Back 0x0020, Start 0x0010, DPad U/D/L/R
+// 0x0001/0x0002/0x0004/0x0008, LThumb 0x0040, RThumb 0x0080.
+// Pressed is a per-button edge since the last Pressed query.
+unsigned FH4PlatformPadButtons();
+int FH4PlatformPadButtonDown(unsigned button);
+int FH4PlatformPadButtonPressed(unsigned button);
 
 // ---- input ----------------------------------------------------------------
 // Edge-triggered, only while the game window is foreground.
@@ -66,6 +79,46 @@ void FH4PlatformAddUpgradeDisplay(int type_id, int level, const char* name,
 // All 45 tables verified offline against the decrypted gamedb.
 const char* FH4PlatformUpgradeOwnerCol(const char* table);
 
+// ---- upgrade bridge: NEW slots/types (5.1.9, docs/upgrade-bridge.md) -------
+// FH3-style register_upgrade: any mod, any number of upgrades (cap
+// 512 slots, 2..64 stages each, stage 0 = stock). The platform
+// allocates PartEnum 47+slot / UpgradeTypes 61+slot / PartId
+// 11000000+slot*1000+stage, persisted by stable id in
+// fh4-mods\platform-upgrades.ini with fitted/owned per garage id.
+// Display: DB rows + exec-detour UNION append to View_UpgradeParts
+// (the compiled view builder never emits enum 47+; pure-DB new
+// enum displays nothing, audit-proven). PI-neutral. Area ids:
+// 1 Engine, 2 Platform/Handling, 3 Drivetrain, 4 Tires/Rims,
+// 5 Aero/Appearance, 8 Conversion, 9 Motor. on_stage fires on the
+// game thread when the fitted stage becomes known/changes (not
+// preview; PreviewStage returns -1 until the shop cursor anchor
+// is located). Duplicate id from another mod is rejected; same
+// mod re-registering replaces the def and keeps the slot.
+typedef struct FH4UpgradeStage {
+    const char* name; const char* description;
+    int price;                    // credits, ignored for stage 0
+    const char* icon; const char* icon_large;  // GAME:\...swatchbin or NULL
+} FH4UpgradeStage;
+typedef void (*FH4UpgradeStageFn)(void* user, int garage_id, int stage);
+typedef struct FH4UpgradeDef {
+    unsigned size;                // sizeof(FH4UpgradeDef)
+    const char* id;               // stable key "nitrosystem2.kit"
+    const char* name; const char* description;
+    int area;
+    const char* icon; const char* icon_large;
+    int stage_count;              // 2..64
+    const FH4UpgradeStage* stages;
+    FH4UpgradeStageFn on_stage; void* user;
+    int camera_part;              // phase 2, 0 = area default
+    int preferred_slot;           // -1 = any
+} FH4UpgradeDef;
+int  FH4PlatformRegisterUpgrade(const char* mod, const FH4UpgradeDef* def);
+int  FH4PlatformUpgradeStage(int handle, int garage_id);  // <=0 = active car
+int  FH4PlatformUpgradeActiveGarage(void);
+int  FH4PlatformUpgradePreviewStage(int handle);          // -1 for now
+void FH4PlatformUpgradeImport(int handle, int garage_id, int ordinal,
+                              int stage, unsigned owned_lo);
+
 // ---- hooking (data level, no code patching) ---------------------------------
 void* FH4PlatformGameBase();
 void* FH4PlatformCall(unsigned rva);       // game function RVA -> callable ptr
@@ -86,6 +139,7 @@ void* FH4PlatformBoxInt(void* out, int v);
 // Box a bool (game singleton true/false objects, for bool-typed
 // descriptor getters).
 void* FH4PlatformBoxBool(void* out, int v);
+void* FH4PlatformBoxFloat(void* out, float v);  // boxed float, value at +0x20
 // Property-changed raise for a descriptor on a DataSource object.
 // (Passes the descriptor +0x20 subobject the game expects; passing the
 // descriptor base crashes, proven 4.7.1.)
@@ -196,15 +250,24 @@ void* FH4PlatformGetInterface(const char* name);
 // covers shipped keys, MakeLiteral covers literal text.)
 void FH4PlatformAddString(const char* key, const char* text);
 const char* FH4PlatformGetString(const char* key);  // "" if unknown
-// Power unit preference: 0 hp, 1 kW, 2 PS. Persisted in mods.ini
-// [settings] modscommand_powerunits; page choice row under Mods
-// Page (5.1.8, re-added after its 5.1.4 removal).
-// ConvertPower converts a hp value into the selected unit. Honest
-// limit: intercepting the game's own power displays is not proven
-// yet, so this drives platform/mod displays, not vanilla readouts.
+// Unit preferences (5.1.9): native rows in HUD & Gameplay under
+// Units, NOT on the Mods page. Speed 0 Default 1 km/h 2 mph,
+// power 0 Default 1 hp 2 kW 3 PS, torque 0 Default 1 Nm
+// 2 lb-ft. Default follows vanilla Units. Persisted in mods.ini
+// [settings] modscommand_speedunits/powerunits/torqueunits.
+// Convert* convert km/h / hp / Nm into the selected unit
+// (Default = metric base). Vanilla readouts follow via the
+// unit-system table patch (speedo value+dial, garage power/
+// torque); in-game proof pending the 5.1.9 test.
+int    FH4PlatformSpeedUnit();
+void   FH4PlatformSetSpeedUnit(int unit);
+double FH4PlatformConvertSpeed(double kmh);
 int    FH4PlatformPowerUnit();
 void   FH4PlatformSetPowerUnit(int unit);
 double FH4PlatformConvertPower(double hp);
+int    FH4PlatformTorqueUnit();
+void   FH4PlatformSetTorqueUnit(int unit);
+double FH4PlatformConvertTorque(double nm);
 // Offline-only gating: declare in mods.ini [offline] mymod=1; the
 // loader skips those mods when the platform believes it is online.
 // No proven in-game online flag anchor yet, so the source is
@@ -231,3 +294,53 @@ void FH4PlatformCheckUpdates();   // real: GitHub releases/latest per
 void FH4PlatformSaveSnapshot();   // copies mod config to snapshots/<ts>
 
 } // extern "C"
+
+// ---- tuning rows (5.1.9) ----------------------------------------------------
+// Native slider rows in the vanilla tuning menu. Page is REQUIRED:
+// "tires" "gearing" "alignment" "antirollbars" "springs"
+// "damping" "aero" "brakes" "differential" (FH4 has no ENGINE
+// tab). Unknown page rejects with a loud log, NO silent fallback.
+// Label "Band|Row (unit)" renders header band + row + unit like
+// vanilla. Per-car value in fh4-mods\platform-tuning.ini
+// [car.<garage>] mod.key unless get/set callbacks are given.
+// visible(garage)==0 removes row and band; NULL visible = always
+// when garage known. Callbacks on the UI thread, keep short.
+// Cap 64 rows; re-registering mod+key swaps callbacks.
+typedef float (*FH4TuningGetFn)(void* user, int garage_id);
+typedef void  (*FH4TuningSetFn)(void* user, int garage_id, float v);
+typedef int   (*FH4TuningVisibleFn)(void* user, int garage_id);
+typedef struct FH4TuningRow {
+    unsigned size;               // sizeof(FH4TuningRow)
+    const char* key;             // unique within mod
+    const char* page;            // REQUIRED, see list above
+    const char* label;           // "Airride|Drop (cm)"
+    const char* help;            // may be NULL
+    float min, max, step;
+    int decimals;                // 0..3
+    float default_value;
+    FH4TuningGetFn get;          // NULL = platform ini
+    FH4TuningSetFn set;          // NULL = platform ini; clamped, on-step
+    FH4TuningVisibleFn visible;  // NULL = always (garage known)
+    void* user;
+} FH4TuningRow;
+int FH4PlatformAddTuningRow(const char* mod, const FH4TuningRow* row);
+int FH4PlatformTuningGarage(void);  // 0 = unknown/loaner (unproven)
+
+// ---- FH3 parity plumbing (5.1.9, docs/fh3-parity.md) ------------------------
+const char* FH4PlatformGameDir(void);
+void* FH4PlatformWaitForGame(int timeout_ms);   // game base or NULL
+void* FH4PlatformWaitForCode(int timeout_ms);   // descriptors ready or NULL
+int   FH4PlatformIsReloading(void);             // inside F9 hot reload
+int   FH4PlatformPublishInterfaceEx(const char* mod, const char* name,
+                                    unsigned version, void* iface); // NULL withdraws
+void* FH4PlatformGetInterfaceEx(const char* name, unsigned min_version);
+typedef void (*FH4CommandFn)(void* user, const char* name, const char* args,
+                             char* reply, unsigned reply_size);
+int   FH4PlatformRegisterCommandEx(const char* mod, const char* name,
+                                   const char* help, FH4CommandFn fn, void* user);
+int   FH4PlatformRunCommandEx(const char* line, char* reply, unsigned reply_size);
+int   FH4PlatformPadChord(const char* mod, const char* key, const char* label,
+                          unsigned chord, void (*cb)(void*), void* user);
+int   FH4PlatformSetNotice(const char* mod, const char* utf8_lines);
+const char* FH4PlatformSessionLogPathEx(const char* mod, const char* folder, int keep);
+int   FH4PlatformOpenUrl(const char* url);      // http/https only

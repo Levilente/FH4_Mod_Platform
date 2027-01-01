@@ -1,0 +1,151 @@
+// Engine-hook test mod (FH4): proves, in order,
+//  1. the FH6 CDatabase pattern also locates the global in FH4,
+//  2. a heap-vtable swap detour on ExecuteQuery (slot 9) can count and
+//     forward the game's own calls without crashing, then restore,
+//  3. a .text page can be made writable and rewritten with identical
+//     bytes (inline-patch feasibility) without crashing.
+// No SQL is run and no game data is changed.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdint>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+static std::string g_log;
+static void say(const char* fmt, ...) {
+    char buf[1024]; va_list ap; va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    FILE* f = fopen(g_log.c_str(), "a");
+    if (f) { fprintf(f, "%s\n", buf); fclose(f); }
+}
+static bool readable(const void* p, size_t n) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    const char* c = (const char*)p;
+    while (n) {
+        if (!VirtualQuery(c, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT ||
+            (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+        const char* end = (const char*)mbi.BaseAddress + mbi.RegionSize;
+        size_t avail = (size_t)(end - c);
+        if (avail >= n) return true;
+        c += avail; n -= avail;
+    }
+    return true;
+}
+
+using ExecFn = uint64_t (*)(void*, void*, void*, void*);
+static void* g_orig_fn = nullptr;
+static void** g_orig_vt = nullptr;
+static void** g_our_vt = nullptr;
+static uint8_t* g_cdb = nullptr;
+static volatile long g_calls = 0;
+
+static uint64_t detour_exec(void* self, void* out, void* sql, void* r9) {
+    InterlockedIncrement(&g_calls);
+    return ((ExecFn)g_orig_fn)(self, out, sql, r9);
+}
+
+static DWORD WINAPI test_thread(LPVOID) {
+    uint8_t* base = (uint8_t*)GetModuleHandleW(nullptr);
+    say("hooktest: exe base %p", base);
+    // Parse sections, collect executable ranges.
+    DWORD pe_off = *(DWORD*)(base + 0x3C);
+    WORD nsec = *(WORD*)(base + pe_off + 6);
+    WORD opt_size = *(WORD*)(base + pe_off + 20);
+    const uint8_t* secp = base + pe_off + 24 + opt_size;
+    struct Range { uint8_t* p; size_t n; };
+    Range ranges[16]; int nr = 0;
+    DWORD size_image = *(DWORD*)(base + pe_off + 24 + 56);
+    for (int i = 0; i < nsec && nr < 16; i++, secp += 40) {
+        DWORD chars = *(DWORD*)(secp + 36);
+        if (chars & 0x20000000) { // IMAGE_SCN_MEM_EXECUTE
+            ranges[nr++] = {base + *(DWORD*)(secp + 12), *(DWORD*)(secp + 8)};
+        }
+    }
+    say("hooktest: %d executable sections, SizeOfImage 0x%lX", nr, size_image);
+    // FH6 CDatabase pattern.
+    static const uint8_t pat[] = {0x48,0x8B,0x0D,0,0,0,0,0x48,0x8B,0x01,0x4C,0x8D,0x45,0,0x48,0x8D,0x55,0,0xFF,0x50,0x48,0x90,0x48,0x8B,0x4D,0,0x48,0x85,0xC9};
+    // Wildcards are the rel32 (3-6) and the three stack displacements
+    // (13, 17, 25). The mask must be exactly as long as the pattern:
+    // 0.2.1 shipped a 31-char mask for this 29-byte pattern, which
+    // forced bytes 17 and 25 to zero and left 18 and 27 unchecked.
+    static const char mask[] = "xxx????xxxxxx?xxx?xxxxxxx?xxx";
+    static_assert(sizeof(mask) - 1 == sizeof(pat), "mask/pattern length mismatch");
+    const uint8_t* site = nullptr; int matches = 0;
+    for (int r = 0; r < nr; r++) {
+        for (size_t i = 0; i + sizeof pat < ranges[r].n; i++) {
+            const uint8_t* p = ranges[r].p + i;
+            bool ok = true;
+            for (size_t j = 0; j < sizeof pat; j++)
+                if (mask[j] == 'x' && p[j] != pat[j]) { ok = false; break; }
+            if (ok) {
+                matches++;
+                if (!site) site = p;
+                if (matches <= 16)
+                    say("hooktest: match %d at RVA 0x%llX", matches,
+                        (unsigned long long)(p - base));
+            }
+        }
+    }
+    say("hooktest: CDatabase pattern matches=%d", matches);
+    if (!site) { say("hooktest: FAIL pattern not found"); return 0; }
+    say("hooktest: site RVA 0x%llX", (unsigned long long)(site - base));
+    int32_t rel; memcpy(&rel, site + 3, 4);
+    uint8_t** global = (uint8_t**)(site + 7 + rel);
+    say("hooktest: global RVA 0x%llX", (unsigned long long)((uint8_t*)global - base));
+    if ((uint8_t*)global < base || (uint8_t*)global >= base + size_image) {
+        say("hooktest: FAIL global outside image"); return 0;
+    }
+    if (!readable(global, 8)) { say("hooktest: FAIL global not readable"); return 0; }
+    for (int i = 0; i < 1200 && !*global; i++) Sleep(100);
+    g_cdb = *global;
+    if (!g_cdb) { say("hooktest: FAIL CDatabase object never appeared"); return 0; }
+    say("hooktest: CDatabase object %p", g_cdb);
+    if (!readable(g_cdb, 8)) { say("hooktest: FAIL object not readable"); return 0; }
+    g_orig_vt = *(void***)g_cdb;
+    say("hooktest: vtable %p (RVA 0x%llX)", g_orig_vt,
+        (unsigned long long)((uint8_t*)g_orig_vt - base));
+    if (!readable(g_orig_vt, 64 * 8)) { say("hooktest: FAIL vtable not readable"); return 0; }
+    g_orig_fn = g_orig_vt[9];
+    say("hooktest: slot9 ExecuteQuery %p (RVA 0x%llX)", g_orig_fn,
+        (unsigned long long)((uint8_t*)g_orig_fn - base));
+    if ((uint8_t*)g_orig_fn < base || (uint8_t*)g_orig_fn >= base + size_image) {
+        say("hooktest: FAIL slot9 outside image"); return 0;
+    }
+    // Stage 2: heap vtable swap, count + forward only.
+    g_our_vt = (void**)VirtualAlloc(nullptr, 64 * 8, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    memcpy(g_our_vt, g_orig_vt, 64 * 8);
+    g_our_vt[9] = (void*)&detour_exec;
+    InterlockedExchangePointer((volatile PVOID*)g_cdb, g_our_vt);
+    say("hooktest: vtable detour installed, waiting for game calls");
+    for (int i = 0; i < 600 && g_calls < 50; i++) Sleep(100); // up to 60 s
+    long calls = g_calls;
+    InterlockedCompareExchangePointer((volatile PVOID*)g_cdb, g_orig_vt, g_our_vt);
+    say("hooktest: vtable restored, detour saw %ld ExecuteQuery calls", calls);
+    say(calls > 0 ? "hooktest: STAGE2 PASS engine vtable hook works"
+                  : "hooktest: STAGE2 INCONCLUSIVE no calls in 60s (game may query later)");
+    // Stage 3: .text page writable + identical rewrite.
+    uint8_t* fn = (uint8_t*)g_orig_fn;
+    uint8_t before[16]; memcpy(before, fn, 16);
+    DWORD old_prot = 0;
+    if (VirtualProtect(fn, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        memcpy(fn, before, 16);
+        FlushInstructionCache(GetCurrentProcess(), fn, 16);
+        DWORD tmp; VirtualProtect(fn, 16, old_prot, &tmp);
+        say("hooktest: STAGE3 PASS .text page writable, identical bytes rewritten");
+    } else {
+        say("hooktest: STAGE3 FAIL VirtualProtect err %lu", GetLastError());
+    }
+    say("hooktest: done");
+    return 0;
+}
+
+extern "C" __declspec(dllexport) void FH4ModInit(const char* mods_dir) {
+    g_log = std::string(mods_dir) + "\\hooktest.log";
+    FILE* f = fopen(g_log.c_str(), "w");
+    if (f) { fprintf(f, "hooktest mod init (0.2.2, fixed pattern mask)\n"); fclose(f); }
+    HANDLE t = CreateThread(nullptr, 0, test_thread, nullptr, 0, nullptr);
+    if (t) CloseHandle(t);
+}
+BOOL WINAPI DllMain(HINSTANCE, DWORD, LPVOID) { return TRUE; }

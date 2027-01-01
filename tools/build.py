@@ -119,8 +119,8 @@ if os.path.exists(_stage_ini):
     print("removed inherited stage fh4-mods/mods.ini (toggles preserved)")
 assert not os.path.exists(_stage_ini)
 # Default content must match ensure_mods_ini() in platform.cpp.
-# 5.1.8: Power Unit choice row re-added (choice rows render now)
-# and Sell Price Percent slider row shipped as the real slider.
+# 5.1.9: Power Unit moved to HUD & Gameplay under Units (no Mods
+# [rows] declaration); Sell Price Percent slider stays.
 default_ini = (
     "[mods]\n"
     "autoshow=1\n"
@@ -135,6 +135,8 @@ default_ini = (
     "probe_verbose=1\n"
     "updates_on_start=1\n"
     "modscommand_powerunits=0\n"
+    "modscommand_speedunits=0\n"
+    "modscommand_torqueunits=0\n"
     "sellcar_pricepercent=100\n"
     "[platform]\n"
     "ForceSolo=0\n"
@@ -147,10 +149,9 @@ default_ini = (
     "liverymod=1.0.0\n"
     f"modscommand={VERSION}\n"
     "[rows]\n"
-    "modscommand_powerunits=Power Unit|2|hp;kW;PS\n"
     "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n"
 )
-assert "modscommand_powerunits=Power Unit|2|hp;kW;PS" in default_ini
+assert "modscommand_powerunits=Power Unit" not in default_ini
 assert "sellcar_pricepercent=Sell Price Percent|1|10|100|5" in default_ini
 open(f"{stage}/fh4-mods/mods.ini.default", "w").write(default_ini)
 open(f"{stage}/OLVASSEL.txt", "w").write(
@@ -159,13 +160,17 @@ open(f"{stage}/OLVASSEL.txt", "w").write(
     "A fh4-mods/mods.ini nincs a csomagban, a mod kapcsolok megmaradnak. "
     "Alapertelmezes: fh4-mods/mods.ini.default; hianyzo mods.ini eseten "
     "a platform inditaskor megirja az alapot.\n"
-    f"Teszt: a fh4-mods/platform.log elso sora {VERSION} legyen. "
+    f"Teszt: a fh4-mods/platform.log elso nehany soraban {VERSION} legyen. "
     "Jatek indul, betolt, pause menu Mods csempe, INSTALLED MODS "
     "oldal feliratokkal, A = SETTINGS / MOD (bal/jobb ott nem kapcsol, "
-    "Enabled a submenu tetejen van), B vissza es a fokusznak vissza kell "
-    "allnia arra a modra, ahonnan bementel. Mods Page alatt Power Unit "
-    "hp/kW/PS valaszto, Sell Car alatt Sell Price Percent csuszka "
-    "(10-100, alap 100). "
+    "Enabled a submenu tetejen van es rogton ki van jelolve, le/fel "
+    "navigal a submenuben, bal/jobb allit), B vissza es a fokusznak "
+    "vissza kell allnia arra a modra, ahonnan bementel, B ujra kilep. "
+    "Power Unit NINCS a Mods oldalon: Settings > HUD & Gameplay, "
+    "Units sor alatt Speed Unit (Default/km/h/mph), Power Unit (Default/hp/kW/PS), "
+    "Torque Unit (Default/Nm/lb-ft) sorok vannak. Units Metric + Power Unit hp: "
+    "garazsban hp, sebesseg km/h marad. Sell Car alatt Sell Price "
+    "Percent csuszka (10-100, alap 100). "
     "Kapcsolas utan B-vel kilepve RESTART REQUIRED kerdes jon "
     "(Yes = ujraindit, No = kilep az oldalrol, ujrainditas kesobb). "
     "All / Updates / About oldalak is nyiljanak meg a MODS fulrol. "
