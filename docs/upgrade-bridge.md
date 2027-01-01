@@ -169,3 +169,19 @@ stock wheels, and shop display no longer reads that slot.
 DualSense game state: FH4PlatformGetGameState /
 dualsense.gamestate.v1, context+garage proven, telemetry -1
 with valid_mask clear until player-car anchor proven.
+
+## 5.2.3 owned/fitted display fix (2027-01-01 test)
+
+Ini proved purchase recorded (car.1 nitro fitted=3 owned=9,
+airride fitted=1 owned=3) and no null car after restart, but
+shop showed neither owned nor fitted. Root cause: shop-query
+trigger parsed the FIRST "PartEnum" occurrence; the query
+mentions PartEnum (KeyPartEnum AS PartEnum, joins) before the
+real "PartTable.PartEnum = 47", so parsing returned 0 and
+ensure-owned + fitted-rewrite never ran. Fix: scan all
+PartEnum/GarageId occurrences for a >=47 enum value, rewrite
+only the "PartTable.PartId = <literal>" fitted CASE (never
+basket IN-list literals), log every shop query with
+enum/garage/fitted/owned, and fire on_stage once per
+slot+garage+stage on shop confirm so mods apply the fitted
+stage after restart.
