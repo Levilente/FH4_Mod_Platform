@@ -128,3 +128,16 @@ Snapshot save + platform-upgrades.ini before each launch.
 7. Scale: 3 slots from 2 mods + one duplicate-id attempt —
    distinct enums, duplicate rejected in log. Only then real
    mods (Airride/NitroSystem shapes).
+
+## 5.2.1 crash fix (2027-01-01, Airride+Nitro first test)
+
+Engine list empty + B crash (rva 0x1FD4C44, null selection):
+the exec-detour substring match `CREATE VIEW`+`View_UpgradeParts`
+also matched `CREATE VIEW ...View_UpgradeTypes`, whose JOIN
+mentions View_UpgradeParts, so part UNIONs were appended to the
+types view and corrupted it. Log proof: two appends per rebuild.
+Fix: match only `View_UpgradeParts AS` and reject any statement
+mentioning View_UpgradeTypes. EverymanUpgradeDisplayOrder now
+-1 (vanilla Engine pattern). CREATE VIEW statements now logged
+EXEC-FULL. Unit-label, DualSense prep and header extern "C"
+fixes from 5.2.0 are included in 5.2.1.

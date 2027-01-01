@@ -1,4 +1,4 @@
-// FH4 Mod Platform API (5.2.0, API version 2).
+// FH4 Mod Platform API (5.2.1, API version 2).
 // Mods are DLLs in fh4-mods/ exporting FH4ModInit(const char* mods_dir)
 // and optionally FH4ModShutdown() (F9 hot reload). Link against the
 // platform import library (dinput8.dll exports below); the platform is
@@ -15,7 +15,7 @@
 extern "C" {
 
 // ---- identity / registry / logging / stage -------------------------------
-const char* FH4PlatformVersion();          // e.g. "5.2.0"
+const char* FH4PlatformVersion();          // e.g. "5.2.1"
 int         FH4PlatformApiVersion();       // 2
 const char* FH4PlatformModsDir();          // absolute fh4-mods path
 void FH4PlatformRegister(const char* name, const char* version);

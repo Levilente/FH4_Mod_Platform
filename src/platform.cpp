@@ -336,7 +336,7 @@ static void upg_queue_rows(UpgSlot* s){
  const char* icon=s->icon.empty()?"GAME:\\Media\\UI\\Textures\\Data_Bound\\Upgrade_Parts\\Engine_Power\\engine_power_Icon.swatchbin":s->icon.c_str();
  const char* large=s->icon_large.empty()?icon:s->icon_large.c_str();
  _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO UpgradeTypes (id,PartEnum,IsException,DisplayOrder,EverymanUpgradeDisplayOrder,Name,Description,IconPath,ImagePath) VALUES (%d,%d,0,%d,%d,'%s','%s','%s','%s')",
-   61+s->slot,47+s->slot,100+s->slot,100+s->slot,upg_esc(s->name.c_str()).c_str(),
+   61+s->slot,47+s->slot,100+s->slot,-1,upg_esc(s->name.c_str()).c_str(),
    upg_esc(s->desc.c_str()).c_str(),upg_esc(icon).c_str(),upg_esc(large).c_str());
  FH4PlatformAddSql(sql);
  _snprintf(sql,sizeof sql,"INSERT OR REPLACE INTO UpgradeAreaForUpgradeType (id,UpgradeAreaId,UpgradeTypeId) VALUES (%d,%d,%d)",
@@ -678,7 +678,7 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
       if(sql_contains(s,"PurchasedParts")||sql_contains(s,"TrackSpacing")||
          (sql_contains(s,"Career_Garage")&&sql_contains(s,"SET"))||
          sql_contains(s,"INSERT INTO Profile")||
-         sql_contains(s,"BEGIN")||sql_contains(s,"COMMIT"))
+         sql_contains(s,"BEGIN")||sql_contains(s,"COMMIT")||sql_contains(s,"CREATE VIEW"))
         plat_log("EXEC-FULL %.2000s\n",s);
       // Deferred spacer remap (profile attached proof), before
       // the triggering statement runs. Our remap statements call
@@ -688,7 +688,15 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
       // per-car View_UpgradeParts creation (compiled UNION list
       // never emits enum 47+), and note purchase/fit SQL naming
       // a custom PartId. Forwarded unchanged otherwise.
-      if(sql_contains(s,"CREATE VIEW")&&sql_contains(s,"View_UpgradeParts")){
+      // 5.2.1 crash fix: substring match also hit CREATE VIEW
+      // View_UpgradeTypes (its JOIN mentions View_UpgradeParts),
+      // appending part UNIONs corrupted that view -> empty Engine
+      // list, B crash on null selection (rva 0x1FD4C44). Match
+      // only the parts view definition itself.
+      if(sql_contains(s,"CREATE VIEW")&&
+         (sql_contains(s,"View_UpgradeParts AS")||
+          sql_contains(s,"View_UpgradePartsAS"))&&
+         !sql_contains(s,"View_UpgradeTypes")){
         std::string unions=upg_view_unions();
         if(!unions.empty()){
           static unsigned char vbuf[65536]; memset(vbuf,0,sizeof vbuf);
@@ -1356,7 +1364,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.0 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.1 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1566,7 +1574,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.0\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.1\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1613,9 +1621,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.0")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.0",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.0\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.1")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.1",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.1\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1653,7 +1661,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.0 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.1 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2626,7 +2634,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.0"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.1"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -3598,7 +3606,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.0 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.1 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
