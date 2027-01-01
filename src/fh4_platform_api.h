@@ -1,4 +1,4 @@
-// FH4 Mod Platform API (5.1.9, API version 2).
+// FH4 Mod Platform API (5.2.0, API version 2).
 // Mods are DLLs in fh4-mods/ exporting FH4ModInit(const char* mods_dir)
 // and optionally FH4ModShutdown() (F9 hot reload). Link against the
 // platform import library (dinput8.dll exports below); the platform is
@@ -15,7 +15,7 @@
 extern "C" {
 
 // ---- identity / registry / logging / stage -------------------------------
-const char* FH4PlatformVersion();          // e.g. "5.1.9"
+const char* FH4PlatformVersion();          // e.g. "5.2.0"
 int         FH4PlatformApiVersion();       // 2
 const char* FH4PlatformModsDir();          // absolute fh4-mods path
 void FH4PlatformRegister(const char* name, const char* version);
@@ -293,8 +293,6 @@ void FH4PlatformCheckUpdates();   // real: GitHub releases/latest per
 // + log; second call while one is in flight logs and returns (5.1.5)
 void FH4PlatformSaveSnapshot();   // copies mod config to snapshots/<ts>
 
-} // extern "C"
-
 // ---- tuning rows (5.1.9) ----------------------------------------------------
 // Native slider rows in the vanilla tuning menu. Page is REQUIRED:
 // "tires" "gearing" "alignment" "antirollbars" "springs"
@@ -344,3 +342,153 @@ int   FH4PlatformPadChord(const char* mod, const char* key, const char* label,
 int   FH4PlatformSetNotice(const char* mod, const char* utf8_lines);
 const char* FH4PlatformSessionLogPathEx(const char* mod, const char* folder, int keep);
 int   FH4PlatformOpenUrl(const char* url);      // http/https only
+
+// ---- DualSense / pad platform support (docs/api.md DualSense) ------------
+// The platform owns the DualSense exclusively: one HID reader/writer
+// thread, started from the loader path. Mods never open HID themselves;
+// they read state, claim output fields and optionally render haptics
+// through this API. Config: fh4-mods/platform.ini [dualsense]
+// Enabled=1 Bluetooth=1 InjectXInput=0 VirtualSlot=0 SwapCrossCircle=0
+// GyroSteering=0 TouchpadSwipe=1 XInputPadIcons=0 Verbose=0.
+// No DualSense present = a 2 s rescan only, everything else unchanged.
+// EXPERIMENTAL: nothing here is in-game proven yet; the probe gates are
+// listed in docs/anchors-dualsense-parity.md. Logging prefix "dualsense:"
+// in platform.log; commands dualsense.status / dualsense.test.
+int FH4PlatformDualSenseApiVersion();   // 1
+// DualSense button mask (FH4DualSenseState.buttons).
+enum {
+  FH4_DS_BTN_SQUARE=0x00000001, FH4_DS_BTN_CROSS=0x00000002,
+  FH4_DS_BTN_CIRCLE=0x00000004, FH4_DS_BTN_TRIANGLE=0x00000008,
+  FH4_DS_BTN_L1=0x00000010, FH4_DS_BTN_R1=0x00000020,
+  FH4_DS_BTN_L2=0x00000040, FH4_DS_BTN_R2=0x00000080,  // digital bits
+  FH4_DS_BTN_CREATE=0x00000100, FH4_DS_BTN_OPTIONS=0x00000200,
+  FH4_DS_BTN_L3=0x00000400, FH4_DS_BTN_R3=0x00000800,
+  FH4_DS_BTN_PS=0x00001000, FH4_DS_BTN_TOUCHPAD=0x00002000,
+  FH4_DS_BTN_MUTE=0x00004000,
+  FH4_DS_BTN_DPAD_UP=0x00008000, FH4_DS_BTN_DPAD_DOWN=0x00010000,
+  FH4_DS_BTN_DPAD_LEFT=0x00020000, FH4_DS_BTN_DPAD_RIGHT=0x00040000,
+  // Edge only (byte 9 high nibble; exact paddle/Fn order is a probe gate):
+  FH4_DS_BTN_EDGE_PADDLE_L=0x00080000, FH4_DS_BTN_EDGE_PADDLE_R=0x00100000,
+  FH4_DS_BTN_EDGE_FN_L=0x00200000, FH4_DS_BTN_EDGE_FN_R=0x00400000
+};
+typedef struct FH4DualSenseTouch {
+  int active; int id; int x; int y;     // x 0..1919, y 0..1079
+} FH4DualSenseTouch;
+typedef struct FH4DualSenseState {
+  unsigned size;                        // sizeof(FH4DualSenseState)
+  unsigned seq;                         // increments per parsed report
+  int present; int bluetooth; int edge; int full_report;
+  unsigned buttons;                     // FH4_DS_BTN_* mask
+  int lx, ly, rx, ry;                   // raw stick bytes 0..255, 128 centre
+  int l2, r2;                           // analog triggers 0..255
+  float gyro_dps[3];                    // deg/s (audit scale 1024 LSB/dps)
+  float accel_g[3];                     // g (8192 LSB/g)
+  unsigned sensor_timestamp;            // raw report timestamp, full only
+  FH4DualSenseTouch touch[2];
+  int battery;                          // 0..100, -1 unknown (BT simple)
+  int charging;
+  unsigned long long tick_ms;           // GetTickCount64 of last report, 0 never
+} FH4DualSenseState;
+// 1 if a DualSense is present (state filled either way; zeroed when absent).
+int FH4PlatformDualSenseGetState(FH4DualSenseState* out);
+// Merged pad view (Xbox pads + DualSense mapped to XInput semantics).
+typedef struct FH4PadState {
+  unsigned size; unsigned seq; int present;
+  int source;                           // 0 Xbox, 1 DualSense, -1 none
+  unsigned buttons;                     // XInput wButtons mask, merged
+  int lx, ly, rx, ry;                   // -32768..32767, Y up positive
+  int l2, r2;                           // 0..255
+  unsigned long long tick_ms;
+} FH4PadState;
+int FH4PlatformPadGetState(FH4PadState* out);
+// Device in use (deliberate input + hold timers): 0 Xbox, 1 DualSense,
+// 2 keyboard/mouse, -1 nothing used yet.
+int FH4PlatformPadDeviceInUse();
+// Icon look that follows the device: 0 Xbox, 1 PlayStation, 2 keyboard.
+// XInputPadIcons=1 forces the PlayStation look for an Xbox pad.
+int FH4PlatformPadIconLook();
+enum { FH4_PAD_EVENT_DEVICE_IN_USE=1, FH4_PAD_EVENT_DS_CONNECTED=2,
+       FH4_PAD_EVENT_DS_DISCONNECTED=3, FH4_PAD_EVENT_LOOK_CHANGED=4,
+       FH4_PAD_EVENT_GYRO_TOGGLED=5 };
+// Event callback; fires on the platform DualSense thread, keep it short
+// and do not call game functions, FH4PlatformPadOnEvent or
+// FH4PlatformDualSenseSetHaptics from it (callback lock is held).
+// Same mod re-registering
+// replaces; cb=NULL unregisters. Cleared on F9 reload for unloading mods.
+typedef void (*FH4PadEventFn)(void* user, int event, int device,
+                              unsigned buttons);
+int FH4PlatformPadOnEvent(const char* mod, FH4PadEventFn cb, void* user);
+// The game's own rumble as last captured by the XInput shim (only with
+// InjectXInput=1): left = heavy/low motor, right = light/high, 0..1.
+// age_ms (may be NULL) = ms since the game last set it, -1 if never.
+// Returns 1 if ever captured.
+int FH4PlatformPadGameRumble(float* left, float* right, int* age_ms);
+// Output claims. Per-field arbitration: highest priority wins, ties go to
+// the most recent Set; a claim expires after lease_ms (<=0 = until
+// cleared/reload/disconnect/foreground loss; finite leases recommended,
+// refresh at your effect rate). Expired/unclaimed fields return to
+// neutral (rumble 0, triggers off, lights released, player 1, mic =
+// gyro state). The platform is the single writer; claims from mods that
+// unload on F9 are dropped before unload.
+enum { FH4_DS_FIELD_RUMBLE=0x01, FH4_DS_FIELD_TRIG_L=0x02,
+       FH4_DS_FIELD_TRIG_R=0x04, FH4_DS_FIELD_TRIG_STRENGTH=0x08,
+       FH4_DS_FIELD_LIGHTBAR=0x10, FH4_DS_FIELD_PLAYER=0x20,
+       FH4_DS_FIELD_MIC_LED=0x40 };
+// Trigger effect: mode 0 = off, 0x21 = resistance, 0x26 = vibration
+// (other raw mode bytes pass through); force[10] = per-zone force 0..8
+// (zone 0 = start of travel); freq = vibration Hz 1..255.
+enum { FH4_TRIG_OFF=0x00, FH4_TRIG_RESISTANCE=0x21, FH4_TRIG_VIBRATION=0x26 };
+typedef struct FH4TriggerEffect {
+  int mode; unsigned char force[10]; int freq;
+} FH4TriggerEffect;
+typedef struct FH4DualSenseOutput {
+  unsigned size;                        // sizeof(FH4DualSenseOutput)
+  unsigned fields;                      // FH4_DS_FIELD_* claimed by this call
+  int priority;                         // higher wins per field
+  int lease_ms;
+  int rumble_l, rumble_r;               // 0..255, left heavy / right light
+  FH4TriggerEffect trig_l, trig_r;
+  int trig_strength;                    // 0..255, 255 = full motor strength
+  unsigned char rgb[3];                 // light bar
+  int player_mask;                      // player lights, bits 0..4
+  int mic_led;                          // 0 off, 1 on, 2 pulse
+} FH4DualSenseOutput;
+int FH4PlatformDualSenseSetOutput(const char* mod,
+                                  const FH4DualSenseOutput* out);
+// fields=0 clears every field the mod claims.
+int FH4PlatformDualSenseClearOutput(const char* mod, unsigned fields);
+// Raw 11-byte trigger effect claim (is_right: 0 = L2, 1 = R2), same
+// priority/lease arbitration as the structured form.
+int FH4PlatformDualSenseSetTriggerRaw(const char* mod, int is_right,
+                                      const unsigned char raw[11],
+                                      int priority, int lease_ms);
+// HD haptics render callback: fill left/right actuator samples -1..1.
+// Called on a platform haptics thread (USB WASAPI) or the Bluetooth
+// 0x32 thread (32 frames at 3 kHz); keep it real-time short and do not
+// call FH4PlatformDualSenseSetHaptics/PadOnEvent from it.
+// The platform mixes the captured game rumble in as tones underneath.
+// cb=NULL clears. Cleared on F9 reload for unloading mods.
+typedef void (*FH4HapticsRenderFn)(void* user, float* left, float* right,
+                                   int frames, int sample_rate);
+int FH4PlatformDualSenseSetHaptics(const char* mod, FH4HapticsRenderFn cb,
+                                   void* user);
+// Actual haptics route right now, never faked: 0 off (disabled/no
+// device), 1 motor emulation (rumble bytes), 2 HD USB audio,
+// 3 HD Bluetooth report 0x32. HD needs a render callback and a running
+// stream; any stream failure falls back to 1 and logs why once.
+int FH4PlatformDualSenseHapticsMode();
+// Icon sets: register file blobs for one look (0 Xbox, 1 PlayStation,
+// 2 keyboard); the platform stores copies and applies the set matching
+// the current look via FH4PlatformSetFile on every look change (and at
+// registration if the look already matches). rel_path is mediapc-relative
+// (e.g. "UI\\Textures\\...swatchbin"), no "..". When the look returns to
+// a look with no registered set, previously applied files are cleared so
+// vanilla shows. File application only: already-loaded icon textures may
+// need a restart to change (probe gate, docs/anchors-dualsense-parity.md).
+typedef struct FH4IconFile {
+  const char* rel_path; const void* data; unsigned len;
+} FH4IconFile;
+int FH4PlatformRegisterIconSet(const char* mod, const char* name, int look,
+                               const FH4IconFile* files, int count);
+
+} // extern "C"

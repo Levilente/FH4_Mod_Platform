@@ -17,6 +17,7 @@
 #include <shellapi.h>
 #include <cstdlib>
 #include <clocale>
+#include "dualsense_platform.h"
 
 static HMODULE g_real = nullptr;
 static std::wstring g_dir;
@@ -180,16 +181,19 @@ static CRITICAL_SECTION g_mclg_lock; static volatile LONG g_mclg_lock_ready=0;
 static volatile LONG g_modscommand_enabled=-1;
 static char g_stage[256]="boot"; static char g_stage_mod[64]="platform";
 static volatile ULONGLONG g_stage_tick=0; static volatile LONG g_stage_seq=0;
-static void plat_log(const char* fmt, ...) {
+static void vplat_log(const char* fmt, va_list ap) {
     if(g_mods_dir.empty()) return;
     if(InterlockedCompareExchange(&g_log_lock_ready,1,0)==0) InitializeCriticalSection(&g_log_lock);
     EnterCriticalSection(&g_log_lock);
     FILE* f = _wfopen((g_mods_dir + L"\\platform.log").c_str(), L"a");
     if (f) { SYSTEMTIME st; GetLocalTime(&st);
       fprintf(f,"[%02d:%02d:%02d.%03d] ",st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
-      va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+      vfprintf(f, fmt, ap);
       fflush(f); fclose(f); }
     LeaveCriticalSection(&g_log_lock);
+}
+static void plat_log(const char* fmt, ...) {
+    va_list ap; va_start(ap, fmt); vplat_log(fmt, ap); va_end(ap);
 }
 static void set_stage(const char* mod,const char* stage){
     _snprintf(g_stage_mod,sizeof g_stage_mod,"%s",mod?mod:"platform");
@@ -206,6 +210,14 @@ static void register_hook(const char* kind,unsigned long long target,void* fn){
  g_hook_registry.push_back({kind,target,fn});
  plat_log("hook registered %s target=0x%llX fn=%p total=%d\n",kind,target,fn,(int)g_hook_registry.size()); }
 extern "C" __declspec(dllexport) void FH4PlatformStage(const char* mod,const char* stage){ set_stage(mod,stage); }
+// DualSense TU logging/stage (dualsense_platform.h): same platform.log,
+// same lock, so lines interleave correctly with the rest of the platform.
+FH4_DS_INTERNAL void fh4_ds_log(const char* fmt, ...){
+    va_list ap; va_start(ap, fmt); vplat_log(fmt, ap); va_end(ap); }
+FH4_DS_INTERNAL void fh4_ds_stage(const char* stage){
+    // Log marker only: never overwrite the loader stage the stall
+    // watchdog watches (a DualSense connect mid-load must not mask it).
+    plat_log("STAGE [dualsense] %s\n",stage); }
 static volatile LONG64 g_exec_count=0;
 static DWORD WINAPI heartbeat_thread(LPVOID){
     ULONGLONG start=GetTickCount64(); LONG last_seq=-1; int stall_warned=0;
@@ -1054,6 +1066,83 @@ static UnitDesc g_unit_descs[3]={
  {{},"SpeedUnit","modscommand_speedunits",2},
  {{},"PowerUnit","modscommand_powerunits",3},
  {{},"TorqueUnit","modscommand_torqueunits",2}};
+// Unit option labels, vanilla route. 5.1.9 bound ItemsSource to a
+// literal <local:ArrayList> of System:String; rows switched (setter
+// cycled) but the label stayed empty: the vanilla Spinner template
+// renders Text={Binding SelectedItem} with no converter, and vanilla
+// option items are not plain strings but 0x58-byte option-item
+// objects (ctor 0x1877460, index +0x48, boxed string +0x50) inside
+// 0x50-byte collections. So Speed/Power/TorqueUnitOptions are own
+// descriptors cloned from UnitsOptions (0x7F0EC70, collection type
+// +0x60=0x8081A60) whose getters return code-built collections
+// mimicking the vanilla Units collection (ctor 0x1C55BD0, built by
+// the HUD DataSource ctor 0x1C57640 at DS+0x90):
+//   alloc 0x50 via 0x3B2B1F0(size,heap=0x3B5EF40()), memset 0x50,
+//   base ctor 0x16A3B90 (refcount +8 = 1, inner list at +0x48),
+//   Units vtables at +0/+0x28/+0x30/+0x38/+0x40,
+//   items via FH4PlatformMakePopupItem (literal string 0x37D2320 +
+//   item ctor 0x1877460 flag 0, the proven Sell Car path; vanilla
+//   options pass flag 1 only to resolve a loc string first, both
+//   end with the same boxed string at item+0x50),
+//   insert via 0x1755B90(coll,index,item) -- byte-for-byte the
+//   insert+notify sequence the Units ctor inlines, and the helper
+//   the OnOff collection ctor 0x1877610 calls -- then decref the
+//   item (insert took its own ref), exactly as vanilla does.
+// Getter semantics copied from the UnitsOptions getter 0x1C67BD0:
+// *out = collection with net refcount +1, return out; the caller
+// releases that ref (dec +8, dtor 0x4B0570 at zero). The cache
+// holds the construction ref forever, so the collection and its
+// items are never freed under the binding.
+extern "C" __declspec(dllexport) void* FH4PlatformMakePopupItem(int id,const wchar_t* text);
+struct UnitOptDesc{ unsigned char bytes[0x80]; const char* name;
+ const wchar_t* labels[4]; int count; void* coll; volatile LONG calls; };
+static UnitOptDesc g_unit_opt_descs[3]={
+ {{},"SpeedUnitOptions",{L"Default",L"km/h",L"mph",nullptr},3,nullptr,0},
+ {{},"PowerUnitOptions",{L"Default",L"hp",L"kW",L"PS"},4,nullptr,0},
+ {{},"TorqueUnitOptions",{L"Default",L"Nm",L"lb-ft",nullptr},3,nullptr,0}};
+static volatile LONG g_unit_opt_lock=0;
+static void* build_unit_options(int n){
+ UnitOptDesc& od=g_unit_opt_descs[n];
+ if(od.coll)return od.coll;
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*AllocFn)(size_t,void*); typedef void* (*Fn0)();
+ typedef void* (*CtorFn)(void*); typedef void (*InsertFn)(void*,int,void*);
+ void* coll=((AllocFn)(base+0x3B2B1F0))(0x50,((Fn0)(base+0x3B5EF40))());
+ if(!coll){ plat_log("unit options %s build FAILED alloc null\n",od.name); return nullptr; }
+ memset(coll,0,0x50);
+ ((CtorFn)(base+0x16A3B90))(coll);
+ static const unsigned kUnitsCollVt[5]={0x508D680,0x508D700,0x508D760,0x508D778,0x508D798};
+ static const unsigned kUnitsCollVtOff[5]={0x00,0x28,0x30,0x38,0x40};
+ for(int i=0;i<5;i++)*(void**)((char*)coll+kUnitsCollVtOff[i])=base+kUnitsCollVt[i];
+ plat_log("unit options %s building coll=%p vt=%p refcount=%d inner=%p items=%d\n",
+   od.name,coll,*(void**)coll,*(int*)((char*)coll+8),*(void**)((char*)coll+0x48),od.count);
+ for(int i=0;i<od.count;i++){
+  void* item=FH4PlatformMakePopupItem(i,od.labels[i]);
+  if(!item){ plat_log("unit options %s item %d build FAILED, collection incomplete\n",od.name,i); continue; }
+  ((InsertFn)(base+0x1755B90))(coll,i,item);
+  plat_log("unit options %s item %d item=%p vt=%p index=%d string=%p string_vt=%p refcount=%d\n",
+    od.name,i,item,*(void**)item,*(int*)((char*)item+0x48),
+    *(void**)((char*)item+0x50),
+    *(void**)((char*)item+0x50)?**(void***)((char*)item+0x50):nullptr,
+    *(int*)((char*)item+8));
+  if(--*(int*)((char*)item+8)==0)((void(*)(void*))(base+0x4B0570))(item);
+ }
+ void* inner=*(void**)((char*)coll+0x48);
+ int inner_count=inner?*(int*)((char*)inner+0x28):-1;
+ plat_log("unit options %s built coll=%p refcount=%d inner=%p inner_count=%d\n",
+   od.name,coll,*(int*)((char*)coll+8),inner,inner_count);
+ od.coll=coll;
+ return coll; }
+template<int N> static void* unit_options_getter(void* out,void*,void* obj){
+ while(InterlockedExchange(&g_unit_opt_lock,1))Sleep(0);
+ void* coll=build_unit_options(N);
+ InterlockedExchange(&g_unit_opt_lock,0);
+ long call=InterlockedIncrement(&g_unit_opt_descs[N].calls);
+ if(coll)InterlockedIncrement((volatile LONG*)((char*)coll+8));
+ *(void**)out=coll;
+ if(call==1)plat_log("unit options getter %s obj=%p out=%p coll=%p refcount=%d (first call)\n",
+   g_unit_opt_descs[N].name,obj,out,coll,coll?*(int*)((char*)coll+8):-1);
+ return out; }
 template<int N> static void* unit_getter(void* out,void*,void* obj){
  int v=FH4PlatformIniInt("mods.ini","settings",g_unit_descs[N].key,0);
  if(v<0)v=0; if(v>g_unit_descs[N].maxv)v=g_unit_descs[N].maxv;
@@ -1073,9 +1162,10 @@ static DWORD WINAPI unit_desc_thread(LPVOID){
  for(;;){
   unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
   void* units_getter=*(void**)(base+0x7F0DF70+0x40);
+  void* units_options_getter=*(void**)(base+0x7F0EC70+0x40);
   void* owner=base+0x7F0BA90;
   void* head=*(void**)((char*)owner+0x40);
-  if(units_getter&&head==(void*)(base+0x7F0F170)){
+  if(units_getter&&units_options_getter&&head==(void*)(base+0x7F0F170)){
    void* getters[3]={(void*)unit_getter<0>,(void*)unit_getter<1>,(void*)unit_getter<2>};
    void* setters[3]={(void*)unit_setter<0>,(void*)unit_setter<1>,(void*)unit_setter<2>};
    for(int i=0;i<3;i++){
@@ -1090,8 +1180,27 @@ static DWORD WINAPI unit_desc_thread(LPVOID){
     *(unsigned*)(d+0x78)=0x80004100+i*2;
     head=d;
    }
+   // Option-list descriptors cloned from UnitsOptions (collection
+   // type at +0x60 rides along in the clone), read-only like
+   // vanilla (setter null), ids continue the unit block.
+   void* opt_getters[3]={(void*)unit_options_getter<0>,(void*)unit_options_getter<1>,(void*)unit_options_getter<2>};
+   for(int i=0;i<3;i++){
+    memcpy(g_unit_opt_descs[i].bytes,base+0x7F0EC70,0x80);
+    unsigned char* d=g_unit_opt_descs[i].bytes;
+    *(void**)(d+0x00)=d+0x20;
+    *(void**)(d+0x08)=head;
+    *(unsigned*)(d+0x10)=0x80004107+i*2;
+    *(void**)(d+0x40)=opt_getters[i];
+    *(void**)(d+0x48)=nullptr;
+    *(const char**)(d+0x58)=g_unit_opt_descs[i].name;
+    *(unsigned*)(d+0x78)=0x80004106+i*2;
+    head=d;
+    plat_log("unit options descriptor %s desc=%p type=%p (UnitsOptions type=%p) id=0x%08X getter=%p\n",
+      g_unit_opt_descs[i].name,d,*(void**)(d+0x60),
+      *(void**)(base+0x7F0EC70+0x60),0x80004106+i*2,opt_getters[i]);
+   }
    *(void**)((char*)owner+0x40)=head;
-   plat_log("unit descriptors registered after %llums: SpeedUnit/PowerUnit/TorqueUnit prepended to HUD owner list (ids 0x80004100/02/04)\n",
+   plat_log("unit descriptors registered after %llums: SpeedUnit/PowerUnit/TorqueUnit prepended to HUD owner list (ids 0x80004100/02/04), SpeedUnitOptions/PowerUnitOptions/TorqueUnitOptions cloned from UnitsOptions (ids 0x80004106/08/0A)\n",
      (unsigned long long)(GetTickCount64()-t0));
    return 0;
   }
@@ -1221,6 +1330,10 @@ static DWORD WINAPI command_pipe_thread(LPVOID){
  }
 }
 static DWORD WINAPI probe_thread(LPVOID) {
+    // DualSense platform support: started from the loader path (never
+    // DllMain), before the foreground wait, so HID/shim setup is early.
+    // No DualSense present = 2 s rescan only. See dualsense_platform.cpp.
+    fh4_ds_start(g_mods_dir.c_str(), g_dir.c_str());
     // Wait until the game window has been foreground for 3s straight
     // (past the legal screen), max 90s. Intermittent freeze = race.
     {
@@ -1243,7 +1356,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.1.9 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.0 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1453,7 +1566,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.9\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.0\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1500,9 +1613,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.9")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.9",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.9\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.0")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.0",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.0\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1540,7 +1653,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.1.9 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.0 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2369,7 +2482,11 @@ static void hot_reload(){
    g_interfaces.clear();
    for(auto&r:g_setting_rows) if(r.cb&&in_unloading((const void*)r.cb)){ r.cb=nullptr; rows_nulled++; }
    plat_log("hot reload registries: unloading=%d hotkeys %d->%d commands %d->%d interfaces cleared=%d row-callbacks nulled=%d\n",
-     (int)unloading.size(),hk0,(int)g_hotkeys.size(),cm0,(int)g_commands.size(),ifc,rows_nulled); }
+     (int)unloading.size(),hk0,(int)g_hotkeys.size(),cm0,(int)g_commands.size(),ifc,rows_nulled);
+   { std::vector<const wchar_t*> names;
+     for(auto&lm:g_loaded)
+       if(GetProcAddress(lm.handle,"FH4ModShutdown")) names.push_back(lm.dll.c_str());
+     fh4_ds_hot_reload(unloading.data(),names.data(),(int)unloading.size()); } }
  for(auto &lm:g_loaded){
   auto shut=(void(*)())GetProcAddress(lm.handle,"FH4ModShutdown");
   if(!shut){plat_log("hot reload skipped (no FH4ModShutdown): %ls\n",lm.dll.c_str());continue;}
@@ -2509,7 +2626,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.9"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.0"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -3481,7 +3598,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.1.9 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.0 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew

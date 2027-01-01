@@ -47,3 +47,75 @@ triggers/haptics from physics data reads. No inline hooks required.
   and Online stateflow transitions exist; gate mods by reading online state via
   descriptor/data or stateflow presence. Exact online flag object still unknown;
   conservative default: offline_only mods disabled until flag proven.
+
+## Platform DualSense support: implemented, experimental (offline only)
+
+Implemented in `src/dualsense_platform.cpp` + `src/dualsense_core.h`
+(API in `docs/api.md` DualSense section): platform-owned HID thread
+(USB/BT/Edge), state/pad/device-in-use/icon-look API, per-field output
+claims with priority+lease, HD haptics render callback (USB WASAPI
+channels 3/4, Bluetooth 0x32) with honest motor-emulation fallback,
+icon-set registration applied via `FH4PlatformSetFile`, XInput IAT shim
+behind `InjectXInput=0` (default off), `dualsense.status` /
+`dualsense.test` commands, F9 claim/callback clearing.
+
+Proven offline only:
+
+- Platform compiles and links (llvm-mingw, `-lsetupapi -lhid -lole32
+  -lwinmm`); all 106 header API exports present in the DLL, internal
+  `fh4_ds_*` symbols not exported; a probe mod TU compiles and links
+  against the generated import library using every new API call.
+- `tools/dualsense_selftest.cpp` host-compiles and passes: CRC32 check
+  value + 0xA2 seed chaining, BT 0x31/0x32 packing layout + CRC, full
+  and simple input parsing (buttons/hat/Edge bits/gyro/accel/timestamp/
+  touch/battery), trigger zone encoding, XInput mapping + swap.
+- Byte map reused from FH3 DualSense 1.5.2 source (output body, trigger
+  zones, BT packing, WASAPI/BT haptics shapes, arbitration holds) and
+  the dump-proven XInput IAT slots (ordinal 4/3/2 at
+  0x8821580/0x8821588/0x8821590).
+
+NOT proven — probe gates, in test order (one variable at a time,
+rollback = previous platform zip; keep InjectXInput=0 until gate 4):
+
+1. No-device regression: launch with no DualSense. Expect platform.log
+   `dualsense: config ...`, `dualsense: hid: no DualSense connected --
+   looking again every 2 seconds` once, Mods page/Sell Car/spacers
+   unchanged, no new freeze. `dualsense.status` via command pipe shows
+   present=0, haptics_mode=0.
+2. USB DualSense present, InjectXInput=0: log `dualsense: hid:
+   DualSense over USB ... firmware-update=....`; `dualsense.test`
+   pulses rumble/triggers/light/player/mic for 1.5 s then returns to
+   neutral; alt-tab sends one reset report and returning reasserts;
+   unplug/replug logs disconnect/connect and the pad works again.
+   Verify state via a probe mod or Verbose=1 status (buttons, L2/R2,
+   battery, touch). Edge: verify paddle/Fn bit order on hardware.
+3. Bluetooth: same as 2 over BT (full 0x31 reports; if the pad only
+   sends simple reports, full=0 and battery=-1 in status — that itself
+   is the finding). Verify gyro scale (audit value 1024 LSB/deg/s) and
+   accel axes with a known rotation/tilt; verify gyro-steering axis
+   and sign before anyone relies on GyroSteering=1.
+4. XInput shim: set InjectXInput=1, restart. Log must show the three
+   ordinal lines with actual slot/value matching expected, then
+   `xinput shim: installed ...`. If any line mismatches, nothing was
+   installed — send the log, do not force it. Then: DualSense drives
+   menus/driving on VirtualSlot, real Xbox pad still works merged,
+   game rumble appears in `dualsense.status` (game_rumble age small
+   while driving) and on the DualSense motors. Any crash/freeze here
+   = integrity covers the IAT; set InjectXInput=0 and report.
+5. HD haptics: a mod registering a render callback (the DualSense mod)
+   should flip haptics_mode to 2 (USB) or 3 (BT) in status; failure
+   logs the exact stream step and mode stays 1 (motor emulation).
+   Check for crackle/dropouts, BT 0x32 acceptance, USB endpoint choice
+   when other audio devices exist.
+6. Icons: register a PlayStation set, switch device in use; files land
+   via set_file (log `dualsense: icons: look=1 ... applied N file(s)`).
+   Whether already-loaded prompt textures change without restart is
+   unknown; if not, the FH3 in-memory texture rewrite is the follow-up.
+7. F9 hot reload with a DualSense mod loaded: claims/callbacks cleared
+   (log line), pad returns to neutral, reloaded mod re-registers.
+
+Known limits, stated plainly: keyboard-gamepad/mouse-look (FH3
+platform features) are not in this implementation; game rumble capture
+needs the shim; HD haptics needs a mod callback (no callback = motor
+emulation of captured game rumble only); icon application is file-only;
+gyro steering is an experimental accel tilt, default off.

@@ -481,3 +481,103 @@ proof like every build since 5.1.0; 5.1.7 zip is the rollback.
   interface versioning, command args/help/reply, pad chords,
   notices, session log path ex, OpenUrl, float ini, pad buttons
   (docs/fh3-parity.md for the full table and blockers).
+
+## DualSense / pad platform support (experimental, unproven in game)
+
+The platform owns the DualSense exclusively: one HID reader/writer
+thread (`src/dualsense_platform.cpp`, started from the loader thread,
+never DllMain), single writer, mods never open HID. Pure byte logic is
+in `src/dualsense_core.h`, host-tested by `tools/dualsense_selftest.cpp`.
+Nothing in this section is in-game proven yet; probe gates and exact
+test steps are in `docs/anchors-dualsense-parity.md`. No DualSense
+present = a 2 s rescan only, zero other change. Log prefix
+`dualsense:` in platform.log (stage markers, once-only failure reasons,
+counters; no per-report logging unless Verbose=1). Commands:
+`dualsense.status` / `dualsense.test` (also `dualsense status` /
+`dualsense test` on the command pipe; test = 1.5 s output pulse claim).
+
+Config `fh4-mods/platform.ini [dualsense]` (missing keys are written
+with defaults at startup; read once, restart to change):
+
+| Key | Default | Meaning |
+|---|---|---|
+| Enabled | 1 | 0 = no HID scan, no shim, API reports absent |
+| Bluetooth | 1 | accept a Bluetooth DualSense (full 0x31 + simple reports) |
+| InjectXInput | 0 | install the XInput IAT shim (virtual pad + rumble capture) |
+| VirtualSlot | 0 | XInput slot the DualSense merges into (0..3) |
+| SwapCrossCircle | 0 | Cross/Circle exchange in the virtual pad |
+| GyroSteering | 0 | mute button toggles accel-tilt steering (experimental axis) |
+| TouchpadSwipe | 1 | touchpad swipe = D-pad pulse in the virtual pad |
+| XInputPadIcons | 0 | PlayStation icon look even for an Xbox pad |
+| Verbose | 0 | 1 s status + output-claim logging |
+
+HID: SetupAPI enumeration, VID 0x054C, PID 0x0CE6 / 0x0DF2 (Edge),
+usage page 1 usage 5, overlapped shared open; Bluetooth iff input
+report length != 64; firmware feature report 0x20 (rumble-emulation v2
+from update 0x0224). Input: USB 0x01 body+1, BT full 0x31 body+2, BT
+simple remapped. Output: common 47-byte body as USB 0x02 or BT 0x31
+(sequence nibble, tag 0x10, CRC32 seeded 0xA2); changed-fields-only
+reports, full refresh every 1 s, 250 ms keepalive; reset report on
+foreground loss, expiry to neutral, and disconnect (reconnect forces a
+full first report).
+
+API (`FH4PlatformDualSenseApiVersion()` = 1):
+
+- `FH4PlatformDualSenseGetState` — raw state: present/bluetooth/edge/
+  full_report, `FH4_DS_BTN_*` button mask, raw sticks/triggers,
+  gyro deg/s, accel g, sensor timestamp, two touch points, battery
+  (-1 unknown on BT simple), charging, report tick.
+- `FH4PlatformPadGetState` — merged pad in XInput semantics (Xbox
+  snapshot + DualSense mapped: Cross=A, Circle=B, Square=X, Triangle=Y,
+  Create/touchpad-click=Back, Options=Start, Edge paddles=L3/R3,
+  Fn=Back/Start, PS/Mute unmapped; buttons OR, triggers max, axes from
+  the device in use). `FH4PlatformPadDeviceInUse` (0 Xbox, 1 DualSense,
+  2 keyboard/mouse, -1 none) uses deliberate-input thresholds with FH3
+  hold timers (current device holds while used within 1.5 s and at
+  least 1 s after a switch). `FH4PlatformPadIconLook` follows it
+  (0 Xbox, 1 PlayStation, 2 keyboard). `FH4PlatformPadOnEvent` reports
+  device/look/connect/disconnect/gyro changes on the DualSense thread.
+- `FH4PlatformPadGameRumble` — the game's own rumble as last captured
+  by the shim (left heavy / right light, age in ms). Only with
+  InjectXInput=1; never captured = returns 0, age -1.
+- Output claims: `FH4PlatformDualSenseSetOutput` /
+  `ClearOutput` / `SetTriggerRaw`. Per-field arbitration (rumble,
+  trig L/R, trig strength, light bar, player lights, mic LED): highest
+  priority wins, ties to the most recent Set, each claim expires after
+  its lease (`lease_ms<=0` = until cleared; finite leases recommended).
+  Unclaimed/expired fields return to neutral: rumble = captured game
+  rumble (motor emulation) or 0, triggers off, trig strength full,
+  light bar released to the controller, player 1, mic = gyro state.
+  Trigger effects are mode + 10 zone forces 0..8 + frequency
+  (0x21 resistance, 0x26 vibration, 0 off; raw 11-byte form also
+  accepted). Claims/callbacks/icon sets of mods unloading on F9 are
+  dropped before unload (callbacks by code module, claims by mod name
+  vs DLL basename).
+- Haptics: `FH4PlatformDualSenseSetHaptics` registers one render
+  callback (left/right actuator samples -1..1); the platform mixes the
+  captured game rumble underneath as 45/160 Hz tones.
+  `FH4PlatformDualSenseHapticsMode` reports the actual route, never
+  faked: 0 off (disabled/no device), 1 motor emulation (rumble bytes,
+  the fallback), 2 HD USB WASAPI (endpoint channels 3/4), 3 HD
+  Bluetooth report 0x32 (32 frames at 3 kHz). HD needs a callback and a
+  running stream; stream failure logs once, latches, and falls back to
+  motor emulation until reconnect or callback re-register. While HD
+  runs, motor rumble bytes are suppressed (actuators carry the feel).
+- Icons: `FH4PlatformRegisterIconSet(mod, name, look, files, count)`
+  stores file blobs per look and applies the matching set via
+  `FH4PlatformSetFile` on every look change (and at registration if the
+  look already matches); returning to a look with no set clears the
+  previously applied files. File route only — icon textures the game
+  already loaded may not change until restart (probe gate; the FH3
+  in-memory texture rewrite is not ported).
+
+XInput shim (InjectXInput=1 only, default off): an IAT data write, no
+code patching. Installed only if the game imports XINPUT1_3.dll by
+ordinals 2/3/4 at the dump-proven slots 0x8821590/0x8821588/0x8821580
+and each slot still holds the system xinput1_3 proc for that ordinal;
+any mismatch logs expected vs actual and installs nothing.
+GetState merges the virtual DualSense into VirtualSlot (packet number
+advances only on change), SetState captures game rumble and forwards
+to the real pad, GetCapabilities answers as a gamepad for the virtual
+slot when no real pad is there. Whether integrity protection covers
+the IAT is unproven — that is the first shim probe gate.

@@ -60,7 +60,9 @@ def run(cmd):
 # 6 proxy exports; ordinals are not part of the API, names are.
 run([CXX, "-O2", "-shared", "-static", "-Wl,--export-all-symbols",
      "-Wl,--no-insert-timestamp", "-o", f"{OUT}/dinput8.dll",
-     f"{ROOT}/src/platform.cpp", f"{ROOT}/src/dinput8_platform.def", "-lxinput", "-lwinhttp"])
+     f"{ROOT}/src/platform.cpp", f"{ROOT}/src/dualsense_platform.cpp",
+     f"{ROOT}/src/dinput8_platform.def",
+     "-lxinput", "-lwinhttp", "-lsetupapi", "-lhid", "-lole32", "-lwinmm"])
 
 # Import library for mods, generated from the API header declarations.
 header = open(f"{ROOT}/src/fh4_platform_api.h").read()
@@ -168,8 +170,12 @@ open(f"{stage}/OLVASSEL.txt", "w").write(
     "vissza kell allnia arra a modra, ahonnan bementel, B ujra kilep. "
     "Power Unit NINCS a Mods oldalon: Settings > HUD & Gameplay, "
     "Units sor alatt Speed Unit (Default/km/h/mph), Power Unit (Default/hp/kW/PS), "
-    "Torque Unit (Default/Nm/lb-ft) sorok vannak. Units Metric + Power Unit hp: "
-    "garazsban hp, sebesseg km/h marad. Sell Car alatt Sell Price "
+    "Torque Unit (Default/Nm/lb-ft) sorok vannak, es az aktualis ertek "
+    "felirata is latszik (Default/km/h/mph stb.). Units Metric + Power Unit hp: "
+    "garazsban hp, sebesseg km/h marad. DualSense: platform.ini [dualsense] "
+    "alapbol InjectXInput=0; csatlakoztatott DualSense-nel a platform.logban "
+    "dualsense: connect sor legyen, fh4mod dualsense.test pulzust ad. "
+    "Sell Car alatt Sell Price "
     "Percent csuszka (10-100, alap 100). "
     "Kapcsolas utan B-vel kilepve RESTART REQUIRED kerdes jon "
     "(Yes = ujraindit, No = kilep az oldalrol, ujrainditas kesobb). "
