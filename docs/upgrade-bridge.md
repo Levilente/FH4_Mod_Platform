@@ -170,7 +170,7 @@ DualSense game state: FH4PlatformGetGameState /
 dualsense.gamestate.v1, context+garage proven, telemetry -1
 with valid_mask clear until player-car anchor proven.
 
-## 5.2.3 owned/fitted display fix (2027-01-01 test)
+## 5.2.4 owned/fitted display fix (2027-01-01 test)
 
 Ini proved purchase recorded (car.1 nitro fitted=3 owned=9,
 airride fitted=1 owned=3) and no null car after restart, but
@@ -192,3 +192,45 @@ custom-only rewrite check never fired and even the stock stage
 showed owned-but-not-installed, unlike untouched vanilla.
 The rewrite now replaces any numeric fitted literal with the
 ini fitted PartId (stage 0 = stock id) for custom enums.
+
+## 5.2.5 fitted -1 / owned INSERT / active garage / tuning tab (2027-01-01)
+
+Evidence (5.2.3 log, garage 11): enum47 fitted marker was -1
+with rewrite=0 (the digit check missed the minus sign), enum48
+marker 11000003 rewrote; no PurchasedParts INSERT ever landed
+although ini car.11 had nitro fitted=3 owned=9, airride
+fitted=1 owned=3; tuning Options getter fired once with
+tab=-1 vm=0 because the Tuning property is never bound in
+A_TuningOptions.xaml (Categories -> SelectedItem.Options,
+obj = category object).
+
+Fixes:
+- Shop fitted rewrite accepts any signed literal (-1 included)
+  and replaces it with the ini fitted PartId.
+- Owned ensure: schema audit (gamedb_decrypted.slt,
+  NewProfile_Career_PurchasedParts) shows five INT columns, no
+  PK, no unique index, so plain INSERT duplicates if repeated
+  and the old INSERT..SELECT..WHERE NOT EXISTS silently never
+  landed. Now once per (garage, slot) per session: per owned
+  stage DELETE the exact row, then plain INSERT VALUES, every
+  exec return logged. Also queued on fit (DELETE+INSERT via
+  AddSql, session guard invalidated) and run on shop query.
+- Active garage is set from any Career_Garage WHERE Id=N /
+  GarageId=N SQL in the exec detour (logged on change); when
+  it first becomes known or changes, on_stage fires for every
+  registered slot with its ini fitted stage.
+- Tuning tab identity without the Tuning getter. Dump audit
+  (fh4_image.bin): category type 0x7F40160 has exactly Title
+  (desc 0x7F43670, obj+0x48) and Options (desc 0x7F436F0,
+  obj+0x50); page type 0x7F40200 has Categories (desc
+  0x7F438F0, page+0x3D8) and Tuning (page+0xDF8, unbound).
+  The Categories getter is now hooked to capture the category
+  collection; tab = index of the category object in it,
+  cross-checked by Title literal text (literal +8 wchar_t*)
+  and by slider/header titles inside the Options collection.
+  Every distinct coll/obj/tab/garage is logged with all three
+  signals, category titles are dumped in collection order,
+  row presence is verified in the collection after add and
+  re-inserted if absent (no blind latch). Unproven in game:
+  collection inner array offset, kTunePages order vs the
+  dumped category order, coll-add actually landing.

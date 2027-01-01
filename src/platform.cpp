@@ -302,6 +302,8 @@ static SRWLOCK g_upg_lock=SRWLOCK_INIT;
 static volatile LONG g_upg_active_garage=0;
 static int g_upg_fired_garage[512]={0}; static int g_upg_fired_stage[512];
 static volatile LONG64 g_shop_tick=0; static volatile LONG g_ui_event_seq=0;
+static void upg_set_active_garage(int garage,const char* via); // 5.2.5 fwd
+static void upg_invalidate_owned(int garage,int slot);      // 5.2.5 fwd
 static std::wstring upg_ini(){ return g_mods_dir+L"\\platform-upgrades.ini"; }
 static std::string upg_esc(const char* t){ std::string o; for(const char* p=t?t:"";*p;p++){ if(*p=='\'')o+="''"; else o+=*p; } return o; }
 static int upg_alloc_slot(const char* id,int preferred){
@@ -433,11 +435,22 @@ static void upg_note_fit(int garage,long long partid,const char* via){
  std::string id=s?s->id:""; FH4UpgradeStageFn cb=s?s->on_stage:nullptr; void* user=s?s->user:nullptr;
  ReleaseSRWLockShared(&g_upg_lock);
  if(id.empty()){ plat_log("upgrade bridge: %s custom PartId %lld garage=%d but no registered slot (mod removed?)\n",via,partid,garage); return; }
- if(garage>0)InterlockedExchange(&g_upg_active_garage,garage);
+ if(garage>0)upg_set_active_garage(garage,via);
  int fitted; unsigned lo,hi; upg_read_car(garage,id,fitted,lo,hi);
  if(stage<32)lo|=(1u<<stage); else hi|=(1u<<(stage-32));
  upg_write_car(garage,id,stage,lo,hi);
  plat_log("upgrade bridge: fit via %s %s garage=%d stage=%d partid=%lld\n",via,id.c_str(),garage,stage,partid);
+ // 5.2.5: ensure owned row on fit too. No exec self here, so
+ // queue DELETE+plain INSERT (runs at next exec batch, before
+ // the shop re-query) and invalidate the session guard so the
+ // next shop query re-ensures every owned stage with logging.
+ { int slot=(int)((partid-11000000)/1000); char q[512];
+   _snprintf(q,sizeof q,"DELETE FROM Profile0_Career_PurchasedParts WHERE GarageId=%d AND PartEnum=%d AND PartId=%lld",garage,47+slot,partid);
+   FH4PlatformAddSql(q);
+   _snprintf(q,sizeof q,"INSERT INTO Profile0_Career_PurchasedParts (GarageId,PartEnum,PartId,ManufacturerId,PricePaid) VALUES (%d,%d,%lld,-1,0)",garage,47+slot,partid);
+   FH4PlatformAddSql(q);
+   upg_invalidate_owned(garage,slot);
+   plat_log("upgrade bridge: owned ensure queued on fit %s garage=%d slot=%d stage=%d (DELETE+INSERT via AddSql)\n",id.c_str(),garage,slot,stage); }
  if(cb)cb(user,garage,stage); }
 // ---- 5.1.9 AddTuningRow: native tuning-menu sliders, selectable page ----
 // Audit: one page A_TuningOptions, nine tabs, rows are
@@ -540,25 +553,143 @@ static void tune_coll_remove(void* coll,void* item,const char* what){
      plat_log("tuning coll remove shifted at index %d\\n",i); return; } }
  plat_log("tuning coll remove: item not found in coll+0x20 array\\n"); }
 static void* g_orig_options_get=nullptr;
+static void* g_orig_categories_get=nullptr;
+static void* g_categories_coll=nullptr; // 5.2.5: captured via Categories getter
+static void* g_categories_page=nullptr;
+// 5.2.5 dump audit (fh4_image.bin, base 0x7FF6D9950000):
+// category type 0x7F40160 has exactly two properties: Title
+// desc 0x7F43670 getter 0x1F83F20 reads obj+0x48, Options desc
+// 0x7F436F0 getter 0x1F82240 reads obj+0x50. Page type
+// 0x7F40200: Categories desc 0x7F438F0 getter 0x1F80150 reads
+// page+0x3D8, Tuning desc 0x7F437F0 reads page+0xDF8 (never
+// bound in A_TuningOptions.xaml: ItemsSource={Binding
+// Categories}, rows {Binding SelectedItem.Options}). So tab
+// identity = index of the category object inside the captured
+// Categories collection, cross-checked by its Title literal
+// text (literal obj: +8 wchar_t* buffer, +0x10 capacity, from
+// ctor 0x37D2320 -> 0x37E15C0). Slider Title obj at +0x70,
+// header Title obj at +0x30 (same literal layout).
+static bool tune_read_literal(void* lit,char* out,int cap){
+ out[0]=0; if(!lit||IsBadReadPtr(lit,0x18))return false;
+ const wchar_t* w=*(const wchar_t**)((char*)lit+8);
+ if(!w||IsBadReadPtr(w,2))return false;
+ int n=0; for(;n<cap-1&&n<96;n++){ wchar_t c=w[n];
+   if(IsBadReadPtr(w+n,2))return false;
+   if(!c)break; out[n]=(c>=32&&c<127)?(char)c:'?'; }
+ out[n]=0; return n>0; }
+static int tune_tab_from_title(const char* t){
+ std::string l=t?t:""; for(auto&c:l)c=(char)tolower((unsigned char)c);
+ struct Kw{int tab;const char* kw;};
+ static const Kw kws[]={{3,"anti-roll"},{3,"antiroll"},{3,"sway"},
+  {8,"differential"},{2,"alignment"},{2,"camber"},{5,"damping"},
+  {5,"rebound"},{4,"spring"},{1,"gearing"},{1,"gear"},{7,"brake"},
+  {6,"aero"},{6,"downforce"},{0,"tire"},{0,"tyre"}};
+ for(auto&k:kws)if(l.find(k.kw)!=std::string::npos)return k.tab;
+ return -1; }
+// Scan plausible pointer-array fields of a collection object
+// for item; returns array offset or -1, count via out param.
+// Collection inner layout is not fully mapped, so equality
+// scan over bounded, read-checked slots is the honest probe.
+static int tune_coll_find(void* coll,void* item,int* count_out){
+ if(count_out)*count_out=-1;
+ if(!coll||!item||IsBadReadPtr(coll,0x48))return -1;
+ for(int off=0x08;off<=0x40;off+=8){
+  void** arr=*(void***)((char*)coll+off);
+  if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
+  int cnt=0; bool found=false;
+  for(int i=0;i<256;i++){ if(IsBadReadPtr(arr+i,8))break;
+    void* e=arr[i]; if(!e)break; cnt++;
+    if(e==item)found=true; }
+  if(found){ if(count_out)*count_out=cnt; return off; } }
+ return -1; }
+static int tune_coll_index(void* coll,void* item){
+ if(!coll||!item||IsBadReadPtr(coll,0x48))return -1;
+ for(int off=0x08;off<=0x40;off+=8){
+  void** arr=*(void***)((char*)coll+off);
+  if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
+  for(int i=0;i<256;i++){ if(IsBadReadPtr(arr+i,8))break;
+    void* e=arr[i]; if(!e)break;
+    if(e==item)return i; } }
+ return -1; }
+static void* tune_categories_getter(void* out,void* desc,void* obj){
+ typedef void* (*GetFn)(void*,void*,void*);
+ void* ret=((GetFn)g_orig_categories_get)(out,desc,obj);
+ void* coll=out?*(void**)out:nullptr;
+ if(coll&&(coll!=g_categories_coll||obj!=g_categories_page)){
+  g_categories_coll=coll; g_categories_page=obj;
+  plat_log("tuning Categories getter page=%p coll=%p fields %p %p %p %p %p %p\n",
+    obj,coll,*(void**)((char*)coll+0x10),*(void**)((char*)coll+0x18),
+    *(void**)((char*)coll+0x20),*(void**)((char*)coll+0x28),
+    *(void**)((char*)coll+0x30),*(void**)((char*)coll+0x38));
+  // Dump every category title in collection order: this is the
+  // discriminating evidence for the kTunePages order assumption.
+  for(int off=0x08;off<=0x40;off+=8){
+   void** arr=*(void***)((char*)coll+off);
+   if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
+   int shown=0;
+   for(int i=0;i<32;i++){ if(IsBadReadPtr(arr+i,8))break;
+     void* e=arr[i]; if(!e||IsBadReadPtr(e,0x58))break;
+     char title[128]; void* lit=*(void**)((char*)e+0x48);
+     void* opts=*(void**)((char*)e+0x50);
+     if(tune_read_literal(lit,title,sizeof title)){
+       plat_log("tuning category[%d] obj=%p title='%s' title_tab=%d options=%p (arr_off=0x%X)\n",
+         i,e,title,tune_tab_from_title(title),opts,off); shown++; } }
+   if(shown)break; } }
+ return ret; }
 static void* tune_options_getter(void* out,void* desc,void* obj){
  typedef void* (*GetFn)(void*,void*,void*);
  void* ret=((GetFn)g_orig_options_get)(out,desc,obj);
  void* coll=out?*(void**)out:nullptr;
- int tab=-1;
- if(g_tuning_vm&&coll){
-   for(int i=0;i<9;i++)
-     if(*(void**)((char*)g_tuning_vm+0x50+i*8)==coll)tab=i; }
- static volatile LONG logged=0;
- if(InterlockedExchange(&logged,1)==0)
-   plat_log("tuning Options getter obj=%p coll=%p tab=%d vm=%p tid=%lu\\n",
-     obj,coll,tab,g_tuning_vm,GetCurrentThreadId());
- if(tab<0||!coll)return ret;
  int garage=g_upg_active_garage;
+ // Tab identity, three independent signals, all logged:
+ // (a) index in captured Categories collection, (b) category
+ // Title literal text, (c) slider/header titles in the coll.
+ int idx_tab=tune_coll_index(g_categories_coll,obj);
+ char title[128]=""; void* title_lit=nullptr;
+ if(obj&&!IsBadReadPtr(obj,0x58)){ title_lit=*(void**)((char*)obj+0x48);
+   tune_read_literal(title_lit,title,sizeof title); }
+ int title_tab=tune_tab_from_title(title);
+ int content_tab=-1; char content_title[128]="";
+ if(coll&&!IsBadReadPtr(coll,0x48)){
+  for(int off=0x08;off<=0x40&&content_tab<0;off+=8){
+   void** arr=*(void***)((char*)coll+off);
+   if(!arr||arr==coll||IsBadReadPtr(arr,8))continue;
+   for(int i=0;i<64;i++){ if(IsBadReadPtr(arr+i,8))break;
+     void* e=arr[i]; if(!e||IsBadReadPtr(e,0x88))break;
+     char t[128];
+     if(tune_read_literal(*(void**)((char*)e+0x70),t,sizeof t)){
+       int tb=tune_tab_from_title(t);
+       if(tb>=0){ content_tab=tb; _snprintf(content_title,sizeof content_title,"%s",t); break; } }
+     if(tune_read_literal(*(void**)((char*)e+0x30),t,sizeof t)){
+       int tb=tune_tab_from_title(t);
+       if(tb>=0){ content_tab=tb; _snprintf(content_title,sizeof content_title,"%s",t); break; } } } } }
+ int tab=idx_tab>=0&&idx_tab<9?idx_tab:(title_tab>=0?title_tab:content_tab);
+ const char* tab_src=idx_tab>=0&&idx_tab<9?"categories-index":
+   (title_tab>=0?"category-title":"coll-content");
+ // Log every distinct (coll,obj,tab,garage) - never silent,
+ // never one-shot latch like the old tab=-1 single log.
+ { static void* seen_coll[64]={0}; static void* seen_obj[64]={0};
+   static int seen_tab[64]={0}; static int seen_garage[64]={0};
+   static int seen_n=0; bool known=false;
+   for(int i=0;i<seen_n;i++)if(seen_coll[i]==coll&&seen_obj[i]==obj&&
+     seen_tab[i]==tab&&seen_garage[i]==garage)known=true;
+   if(!known){ if(seen_n<64){ seen_coll[seen_n]=coll; seen_obj[seen_n]=obj;
+       seen_tab[seen_n]=tab; seen_garage[seen_n]=garage; seen_n++; }
+     plat_log("tuning Options getter obj=%p coll=%p title='%s' idx_tab=%d title_tab=%d content_tab=%d content='%s' tab=%d (%s) garage=%d categories_coll=%p tid=%lu\n",
+       obj,coll,title,idx_tab,title_tab,content_tab,content_title,tab,
+       tab>=0?tab_src:"UNRESOLVED",garage,g_categories_coll,GetCurrentThreadId()); } }
+ if(tab<0||!coll){
+   if(coll)plat_log("tuning Options getter: tab UNRESOLVED obj=%p coll=%p title='%s' - rows NOT inserted, see category dump above\n",obj,coll,title);
+   return ret; }
  AcquireSRWLockExclusive(&g_tune_lock);
  for(auto* r:g_tune_rows){
    if(r->tab!=tab)continue;
    bool vis=r->visible?r->visible(r->user,garage)!=0:garage>0;
-   if(vis&&!(r->inserted&&r->inserted_coll==coll)){
+   int cnt=-1; int present_off=r->slider?tune_coll_find(coll,r->slider,&cnt):-1;
+   bool present=present_off>=0;
+   if(vis&&!present){
+     // Not latched: every getter call re-verifies presence in
+     // THIS collection and re-inserts if the game rebuilt it.
      tune_make_objects(r);
      float v=tune_get(r,garage);
      r->normalized=r->mx>r->mn?(v-r->mn)/(r->mx-r->mn):0;
@@ -567,15 +698,26 @@ static void* tune_options_getter(void* out,void* desc,void* obj){
      if(r->slider)((BindFn)(base+0x1F921C0))(r->slider,&r->normalized,0,r->mn,r->mx,r->step*10,r->step);
      tune_coll_add(coll,r->header,"header");
      tune_coll_add(coll,r->slider,"slider");
-     r->inserted=true; r->inserted_coll=coll; r->absent_logged=false;
-     plat_log("tuning row inserted %s/%s page=%s garage=%d value=%.4f\\n",
-       r->mod.c_str(),r->key.c_str(),r->page.c_str(),garage,v);
-   } else if(!vis&&r->inserted&&r->inserted_coll==coll){
+     int cnt2=-1; int off2=tune_coll_find(coll,r->slider,&cnt2);
+     r->inserted=off2>=0; r->inserted_coll=off2>=0?coll:nullptr;
+     plat_log("tuning row insert %s/%s page=%s tab=%d garage=%d value=%.4f verify=%s arr_off=0x%X coll_count=%d\n",
+       r->mod.c_str(),r->key.c_str(),r->page.c_str(),tab,garage,v,
+       off2>=0?"PRESENT":"ABSENT-AFTER-ADD (will retry next getter)",off2,cnt2);
+   } else if(vis&&present){
+     if(!r->inserted||r->inserted_coll!=coll){
+       r->inserted=true; r->inserted_coll=coll;
+       plat_log("tuning row present %s/%s page=%s tab=%d garage=%d arr_off=0x%X coll_count=%d\n",
+         r->mod.c_str(),r->key.c_str(),r->page.c_str(),tab,garage,present_off,cnt); }
+   } else if(!vis&&present){
      tune_coll_remove(coll,r->slider,"slider");
      tune_coll_remove(coll,r->header,"header");
      r->inserted=false; r->inserted_coll=nullptr;
-     plat_log("tuning row removed (not visible) %s/%s garage=%d\\n",
+     plat_log("tuning row removed (not visible) %s/%s garage=%d\n",
        r->mod.c_str(),r->key.c_str(),garage);
+   } else if(!vis&&!r->absent_logged){
+     r->absent_logged=true;
+     plat_log("tuning row hidden %s/%s page=%s tab=%d garage=%d (visible=0)\n",
+       r->mod.c_str(),r->key.c_str(),r->page.c_str(),tab,garage);
    } }
  ReleaseSRWLockExclusive(&g_tune_lock);
  return ret; }
@@ -608,8 +750,12 @@ static void tune_install_hooks(){
  *(void**)(base+0x7F42170+0x48)=(void*)tune_value_setter;
  g_orig_tuning_get=*(void**)(base+0x7F437F0+0x40);
  *(void**)(base+0x7F437F0+0x40)=(void*)tune_tuning_getter;
- plat_log("tuning hooks installed options_get=%p value_set=%p tuning_get=%p\\n",
-   g_orig_options_get,g_orig_value_set,g_orig_tuning_get); }
+ // 5.2.5: Categories is the bound property (Tuning never is);
+ // capturing its collection gives category index = tab.
+ g_orig_categories_get=*(void**)(base+0x7F438F0+0x40);
+ *(void**)(base+0x7F438F0+0x40)=(void*)tune_categories_getter;
+ plat_log("tuning hooks installed options_get=%p value_set=%p tuning_get=%p categories_get=%p\n",
+   g_orig_options_get,g_orig_value_set,g_orig_tuning_get,g_orig_categories_get); }
 extern "C" __declspec(dllexport) int FH4PlatformTuningGarage(){ return g_upg_active_garage; }
 extern "C" __declspec(dllexport) int FH4PlatformAddTuningRow(const char* mod,const FH4TuningRowDef* def){
  if(!mod||!def||def->size<sizeof(FH4TuningRowDef)||!def->key||!def->key[0]||!def->label){
@@ -706,18 +852,67 @@ static std::string upg_neutralize_garage(const char* s,bool& changed){
    o+=col; continue; }
   o+=*p++; }
  return o; }
+// 5.2.5 owned ensure. Schema audit (gamedb_decrypted.slt,
+// NewProfile_Career_PurchasedParts): five INT columns, NO
+// primary key, NO unique index - plain INSERT duplicates if
+// repeated, and the old INSERT..SELECT..WHERE NOT EXISTS
+// silently never landed (no INSERT ever in 5.2.3 log; complex
+// statements are known to no-op in game exec). Route: once
+// per (garage,slot) per session, per owned stage DELETE the
+// exact row then plain INSERT VALUES, logging every exec
+// return. Idempotent across sessions (delete first), exactly
+// one row per owned stage, never a silent compound statement.
+static bool g_owned_done[512]={0}; static int g_owned_done_garage[512]={0};
+static void upg_invalidate_owned(int garage,int slot){
+ if(slot>=0&&slot<512&&g_owned_done_garage[slot]==garage)g_owned_done[slot]=false; }
 static void upg_ensure_owned(void* self,int garage,int slot){
+ if(slot<0||slot>=512||garage<=0)return;
+ if(g_owned_done[slot]&&g_owned_done_garage[slot]==garage)return;
  AcquireSRWLockShared(&g_upg_lock); std::string id; int stages=0;
  for(auto* x:g_upg_slots)if(x->slot==slot){id=x->id;stages=(int)x->stages.size();}
- ReleaseSRWLockShared(&g_upg_lock); if(id.empty()||garage<=0)return;
+ ReleaseSRWLockShared(&g_upg_lock); if(id.empty())return;
  int fitted; unsigned lo,hi; upg_read_car(garage,id,fitted,lo,hi);
  if(fitted<32)lo|=(1u<<fitted); else if(fitted<64)hi|=(1u<<(fitted-32));
  static unsigned char buf[65536];
+ int inserted=0;
  for(int st=0;st<stages;st++){ bool owned=st<32?(lo>>st&1):(hi>>(st-32)&1);
   if(!owned)continue; char q[512];
-  _snprintf(q,sizeof q,"INSERT INTO Profile0_Career_PurchasedParts (GarageId,PartEnum,PartId,ManufacturerId,PricePaid) SELECT %d,%d,%d,-1,0 WHERE NOT EXISTS (SELECT 1 FROM Profile0_Career_PurchasedParts WHERE GarageId=%d AND PartEnum=%d AND PartId=%d)",
-   garage,47+slot,11000000+slot*1000+st,garage,47+slot,11000000+slot*1000+st);
-  memset(buf,0,sizeof buf); g_orig_exec(self,buf,(void*)q,nullptr); } }
+  _snprintf(q,sizeof q,"DELETE FROM Profile0_Career_PurchasedParts WHERE GarageId=%d AND PartEnum=%d AND PartId=%d",
+   garage,47+slot,11000000+slot*1000+st);
+  memset(buf,0,sizeof buf); uint64_t rd=g_orig_exec(self,buf,(void*)q,nullptr);
+  _snprintf(q,sizeof q,"INSERT INTO Profile0_Career_PurchasedParts (GarageId,PartEnum,PartId,ManufacturerId,PricePaid) VALUES (%d,%d,%d,-1,0)",
+   garage,47+slot,11000000+slot*1000+st);
+  memset(buf,0,sizeof buf); uint64_t ri=g_orig_exec(self,buf,(void*)q,nullptr);
+  plat_log("upgrade bridge: ensure owned %s garage=%d slot=%d stage=%d partid=%d delete_ret=%llu insert_ret=%llu\n",
+   id.c_str(),garage,slot,st,11000000+slot*1000+st,
+   (unsigned long long)rd,(unsigned long long)ri);
+  inserted++; }
+ g_owned_done[slot]=true; g_owned_done_garage[slot]=garage;
+ plat_log("upgrade bridge: ensure owned done %s garage=%d slot=%d fitted=%d owned=%08X%08X rows=%d (session-once, DELETE+INSERT)\n",
+  id.c_str(),garage,slot,fitted,hi,lo,inserted); }
+// 5.2.5 active garage: set from ANY Career_Garage Id=/GarageId=
+// SQL, not only shop/fit paths (airride stage diag proved the
+// mod-side trigger saw speed but applies=0 while garage was
+// unknown/stale). On first-known/change, fire on_stage for
+// every registered slot with its ini fitted stage.
+static void upg_set_active_garage(int garage,const char* via){
+ if(garage<=0)return;
+ LONG prev=InterlockedExchange(&g_upg_active_garage,(LONG)garage);
+ if(prev==garage)return;
+ plat_log("upgrade bridge: active garage %ld -> %d via %s\n",(long)prev,garage,via);
+ struct Fire{std::string id;int slot;FH4UpgradeStageFn cb;void* user;};
+ std::vector<Fire> fires;
+ AcquireSRWLockShared(&g_upg_lock);
+ for(auto* x:g_upg_slots)fires.push_back({x->id,x->slot,x->on_stage,x->user});
+ ReleaseSRWLockShared(&g_upg_lock);
+ { static bool fired_init=false;
+   if(!fired_init){ for(int i=0;i<512;i++)g_upg_fired_stage[i]=-1; fired_init=true; } }
+ for(auto&f:fires){ int fitted; unsigned lo,hi;
+   upg_read_car(garage,f.id,fitted,lo,hi);
+   g_upg_fired_garage[f.slot]=garage; g_upg_fired_stage[f.slot]=fitted;
+   plat_log("upgrade bridge: on_stage fire (garage %s) slot=%d %s garage=%d stage=%d\n",
+     prev==0?"first-known":"change",f.slot,f.id.c_str(),garage,fitted);
+   if(f.cb)f.cb(f.user,garage,fitted); } }
 static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
     std::vector<std::string> todo;
     EnterCriticalSection(&g_sql_lock);
@@ -758,6 +953,13 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
       // Deferred spacer remap (profile attached proof), before
       // the triggering statement runs. Our remap statements call
       // g_orig_exec directly, so they never re-enter here.
+      // 5.2.5: active garage from any Career_Garage Id=/GarageId=
+      // SQL (not CREATE/INSERT: no concrete current car there).
+      if(sql_contains(s,"Career_Garage")&&!sql_contains(s,"CREATE")&&
+         !sql_contains(s,"INSERT INTO")){
+        long long g=upg_parse_after(s,"WHERE Id");
+        if(g<=0)g=upg_parse_garage(s);
+        if(g>0)upg_set_active_garage((int)g,"career-garage-sql"); }
       if(sql_contains(s,"Career_Garage")){ spacer_id_remap(self,s); upg_repair_save(self); }
       // 5.1.9 upgrade bridge: append custom-slot UNIONs to the
       // per-car View_UpgradeParts creation (compiled UNION list
@@ -801,7 +1003,7 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
         long long en=upg_parse_enum(s);
         if(en>=47&&en<47+512){ int slot=(int)en-47; InterlockedExchange64(&g_shop_tick,(LONG64)GetTickCount64()); InterlockedIncrement(&g_ui_event_seq);
           long long garage=upg_parse_garage(s);
-          if(garage>0){ InterlockedExchange(&g_upg_active_garage,(LONG)garage);
+          if(garage>0){ upg_set_active_garage((int)garage,"shop-query");
             upg_ensure_owned(self,(int)garage,slot); }
           AcquireSRWLockShared(&g_upg_lock); std::string id;
           for(auto* x:g_upg_slots)if(x->slot==slot)id=x->id;
@@ -815,8 +1017,12 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
             for(size_t pos=0;(pos=mod.find("PartTable.PartId",pos))!=std::string::npos;){
              size_t q=pos+16; while(q<mod.size()&&mod[q]==' ')q++;
              if(q<mod.size()&&mod[q]=='='){ q++; while(q<mod.size()&&mod[q]==' ')q++;
-              size_t e=q; while(e<mod.size()&&isdigit((unsigned char)mod[e]))e++;
-              if(e>q){ long long v=strtoll(mod.c_str()+q,nullptr,10);
+              // 5.2.5: fitted literal can be -1 (enum47 marker=-1,
+              // rewrite=0 in 5.2.3 log: digit check missed the
+              // sign). Accept any signed literal.
+              size_t e=q; if(e<mod.size()&&(mod[e]=='-'||mod[e]=='+'))e++;
+              size_t d0=e; while(e<mod.size()&&isdigit((unsigned char)mod[e]))e++;
+              if(e>d0){ long long v=strtoll(mod.c_str()+q,nullptr,10);
                // 5.2.4b: fitted literal is the vanilla WheelStyle
                // partset id (stock), NOT a custom PartId, so the
                // old custom-only check never rewrote: stock (and
@@ -1473,7 +1679,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.4 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.5 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1683,7 +1889,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.4\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.5\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1730,9 +1936,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.4")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.4",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.4\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.5")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.5",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.5\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1770,7 +1976,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.4 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.5 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2743,7 +2949,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.4"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.5"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -3775,7 +3981,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.4 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.5 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew

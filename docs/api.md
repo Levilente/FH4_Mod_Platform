@@ -477,6 +477,11 @@ proof like every build since 5.1.0; 5.1.7 zip is the rollback.
   (tires/gearing/alignment/antirollbars/springs/damping/aero/
   brakes/differential), unknown page rejects loudly with no
   fallback, per-car platform-tuning.ini, visible callback.
+  5.2.5: tab identified via hooked Categories getter (category
+  index in collection, Title literal + collection-content
+  cross-check, all logged); the Tuning property is never bound
+  in A_TuningOptions.xaml. Row presence verified after add,
+  re-inserted if the collection was rebuilt.
 - FH3 parity plumbing: GameDir, WaitForGame/Code, IsReloading,
   interface versioning, command args/help/reply, pad chords,
   notices, session log path ex, OpenUrl, float ini, pad buttons
