@@ -1,4 +1,4 @@
-// FH4 Mod Platform API (5.1.6, API version 2).
+// FH4 Mod Platform API (5.1.8, API version 2).
 // Mods are DLLs in fh4-mods/ exporting FH4ModInit(const char* mods_dir)
 // and optionally FH4ModShutdown() (F9 hot reload). Link against the
 // platform import library (dinput8.dll exports below); the platform is
@@ -15,7 +15,7 @@
 extern "C" {
 
 // ---- identity / registry / logging / stage -------------------------------
-const char* FH4PlatformVersion();          // e.g. "5.1.6"
+const char* FH4PlatformVersion();          // e.g. "5.1.8"
 int         FH4PlatformApiVersion();       // 2
 const char* FH4PlatformModsDir();          // absolute fh4-mods path
 void FH4PlatformRegister(const char* name, const char* version);
@@ -48,7 +48,9 @@ void FH4PlatformAddSql(const char* sql);
 // Upgrade bridge row: insert into a List_Upgrade* table; the game's own
 // upgrade UI lists/prices/purchases/fits/persists it. A matching Upgrades
 // display row is required or the part is filtered out of the list.
-// extra_cols/extra_vals may be empty strings. id must be caller-stable.
+// extra_cols/extra_vals may be empty strings. id must be caller-stable
+// and small: vanilla Ids max at 16,620,016 and huge PartIds are lost
+// on save/load; id > 20000000 logs a WARNING (5.1.8 spacer audit).
 void FH4PlatformAddUpgrade(const char* table, const char* owner_col,
                            long long id, long long owner, int level, int price,
                            const char* extra_cols, const char* extra_vals);
@@ -164,12 +166,16 @@ enum { FH4_ROW_ONOFF=0, FH4_ROW_SLIDER=1, FH4_ROW_CHOICE=2,
 // Declare a setting row. The page XAML is generated before mods load,
 // so also declare the row in mods.ini [rows] for it to render:
 //   [rows]
-//   mymod_mykey=My Label|0
-// (key = <mod>_<setting>, value = label|type). This call registers the
-// runtime value/callback; values persist in mods.ini [settings]
-// mymod_mykey. Slider/choice values are clamped to [min,max] here and
-// via SetSettingValue; the page spinner steps onoff/hotkey rows and
-// A activates link rows (callback fires). cb may be nullptr.
+//   mymod_mykey=My Label|0                 on/off
+//   mymod_slider=My Slider|1|0|100|5       slider min|max|step
+//   mymod_choice=My Choice|2|hp;kW;PS      choice items
+//   mymod_link=My Link|3                   enter-only, A fires cb
+// (key = <mod>_<setting>). This call registers the runtime
+// value/callback; values persist in mods.ini [settings]
+// mymod_mykey. Slider/choice values clamp to range here, via
+// SetSettingValue and on page writes (5.1.8: slider/choice rows
+// render natively on the page; absent key defaults slider=min,
+// choice=0). cb may be nullptr.
 void FH4PlatformAddSettingRow(const char* mod, const char* key,
                               const char* label, int type, int def,
                               int min_v, int max_v,
@@ -191,9 +197,8 @@ void* FH4PlatformGetInterface(const char* name);
 void FH4PlatformAddString(const char* key, const char* text);
 const char* FH4PlatformGetString(const char* key);  // "" if unknown
 // Power unit preference: 0 hp, 1 kW, 2 PS. Persisted in mods.ini
-// [settings] modscommand_powerunits. API-only for now: the page
-// spinner is the proven 2-item On/Off collection, so a 3-value
-// choice row cannot render honestly yet (row not shipped, 5.1.4).
+// [settings] modscommand_powerunits; page choice row under Mods
+// Page (5.1.8, re-added after its 5.1.4 removal).
 // ConvertPower converts a hp value into the selected unit. Honest
 // limit: intercepting the game's own power displays is not proven
 // yet, so this drives platform/mod displays, not vanilla readouts.

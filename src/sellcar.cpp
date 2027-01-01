@@ -13,6 +13,13 @@ static void lg(const char* fmt,...){ char p[MAX_PATH]; snprintf(p,sizeof p,"%s\\
 static unsigned char* base(){ return (unsigned char*)GetModuleHandleW(nullptr); }
 template<typename T> static T fn(unsigned rva){ return (T)(base()+rva); }
 static int enabled(){ char p[MAX_PATH]; snprintf(p,sizeof p,"%s\\mods.ini",g_dir); return GetPrivateProfileIntA("sellcar","Enabled",1,p); }
+// 5.1.8: Sell Price Percent slider (Mods page, type-1 row,
+// [rows] sellcar_pricepercent=Sell Price Percent|1|10|100|5).
+// Default 100 = unchanged price. Read fresh at confirm time so
+// a page change applies without restart.
+static int price_percent(){ char p[MAX_PATH]; snprintf(p,sizeof p,"%s\\mods.ini",g_dir);
+ int v=GetPrivateProfileIntA("settings","sellcar_pricepercent",100,p);
+ if(v<10)v=10; if(v>100)v=100; return v; }
 static wchar_t g_msg[128];
 static void* g_label_obj=nullptr;
 typedef void (*AppendFn)(void* list,int prop,void* item);
@@ -98,7 +105,8 @@ static void invoke_hook(void* closure){
  int gid=FH4PlatformRecordInt(record,"Id"), bc=FH4PlatformRecordInt(record,"BaseCost"), pv=FH4PlatformRecordInt(record,"PartsValue"),
      cv=FH4PlatformRecordInt(record,"CarValue"), mid=FH4PlatformRecordInt(record,"ModelId");
  int price=(bc>0)?(bc/2+pv*3/10):(cv/2);
- lg("sell confirm garage=%d base=%d parts=%d carvalue=%d model=%d price=%d\n",gid,bc,pv,cv,mid,price);
+ int pct=price_percent(); int full_price=price; price=price*pct/100;
+ lg("sell confirm garage=%d base=%d parts=%d carvalue=%d model=%d full_price=%d price_percent=%d price=%d\n",gid,bc,pv,cv,mid,full_price,pct,price);
  if(price<=0){ lg("price<=0, not selling (record columns missing?)\n"); return; }
  swprintf(g_msg,128,L"Sell this car for %d CR?",price);
  lg("sell confirm text: %ls\n",g_msg);
@@ -111,6 +119,8 @@ extern "C" __declspec(dllexport) void FH4ModInit(const char* mods_dir){ fh4log::
  strncpy(g_dir,mods_dir,sizeof g_dir-1);
  lg("sellcar init enabled=%d\n",enabled()); FH4_STAGE("sellcar-hook-append-start");
  FH4PlatformRegister("Sell Car","1.0.0");
+ FH4PlatformAddSettingRow("sellcar","pricepercent","Sell Price Percent",
+   FH4_ROW_SLIDER,100,10,100,nullptr);
  g_orig_append=(AppendFn)FH4PlatformHookVtableSlot(0x4EEA0F0,9,(void*)append_hook);
  g_orig_invoke=(InvokeFn)FH4PlatformHookVtableSlot(0x5045C00,2,(void*)invoke_hook);
  FH4_STAGE("sellcar-hooks-installed idle"); fh4log::init_end(); lg("hooks installed append orig=%p invoke orig=%p\n",(void*)g_orig_append,(void*)g_orig_invoke);

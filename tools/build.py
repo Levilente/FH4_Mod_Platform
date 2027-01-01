@@ -119,9 +119,8 @@ if os.path.exists(_stage_ini):
     print("removed inherited stage fh4-mods/mods.ini (toggles preserved)")
 assert not os.path.exists(_stage_ini)
 # Default content must match ensure_mods_ini() in platform.cpp.
-# No Power Unit [rows] declaration (5.1.4): the page spinner is the
-# proven 2-item On/Off collection, so the type-2 hp/kW/PS row could
-# never reach PS. The Power Unit API remains.
+# 5.1.8: Power Unit choice row re-added (choice rows render now)
+# and Sell Price Percent slider row shipped as the real slider.
 default_ini = (
     "[mods]\n"
     "autoshow=1\n"
@@ -135,6 +134,8 @@ default_ini = (
     "liverymod_log=1\n"
     "probe_verbose=1\n"
     "updates_on_start=1\n"
+    "modscommand_powerunits=0\n"
+    "sellcar_pricepercent=100\n"
     "[platform]\n"
     "ForceSolo=0\n"
     "[sellcar]\n"
@@ -146,8 +147,11 @@ default_ini = (
     "liverymod=1.0.0\n"
     f"modscommand={VERSION}\n"
     "[rows]\n"
+    "modscommand_powerunits=Power Unit|2|hp;kW;PS\n"
+    "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n"
 )
-assert "modscommand_powerunits" not in default_ini
+assert "modscommand_powerunits=Power Unit|2|hp;kW;PS" in default_ini
+assert "sellcar_pricepercent=Sell Price Percent|1|10|100|5" in default_ini
 open(f"{stage}/fh4-mods/mods.ini.default", "w").write(default_ini)
 open(f"{stage}/OLVASSEL.txt", "w").write(
     f"FH4 Mod Platform {VERSION}\n"
@@ -157,11 +161,17 @@ open(f"{stage}/OLVASSEL.txt", "w").write(
     "a platform inditaskor megirja az alapot.\n"
     f"Teszt: a fh4-mods/platform.log elso sora {VERSION} legyen. "
     "Jatek indul, betolt, pause menu Mods csempe, INSTALLED MODS "
-    "oldal feliratokkal, A = SETTINGS / MOD, B vissza, bal/jobb kapcsol. "
+    "oldal feliratokkal, A = SETTINGS / MOD (bal/jobb ott nem kapcsol, "
+    "Enabled a submenu tetejen van), B vissza es a fokusznak vissza kell "
+    "allnia arra a modra, ahonnan bementel. Mods Page alatt Power Unit "
+    "hp/kW/PS valaszto, Sell Car alatt Sell Price Percent csuszka "
+    "(10-100, alap 100). "
     "Kapcsolas utan B-vel kilepve RESTART REQUIRED kerdes jon "
     "(Yes = ujraindit, No = kilep az oldalrol, ujrainditas kesobb). "
     "All / Updates / About oldalak is nyiljanak meg a MODS fulrol. "
-    "Sell Car, spacerek, ride height valtozatlan. "
+    "Sell Car, ride height valtozatlan. Spacer: vegyel es szerelj fel "
+    "spacert elol-hatul, aztan restart utan is meg kell lennie "
+    "(fitted + owned, 5.1.8 kis PartId-k). "
     "Restart Yes utan ellenorizd: a spacerek es a ride height "
     "ujrainditas utan is megvannak.\n"
     "F9 hot reloadot ebben a tesztben ne hasznalj (ismert korlat: "

@@ -1,4 +1,4 @@
-# FH4 Mod Platform API (5.1.6, API version 2)
+# FH4 Mod Platform API (5.1.8, API version 2)
 
 Mods are DLLs in `fh4-mods/` exporting `FH4ModInit(const char* mods_dir)`.
 Enable/disable and load order live in `fh4-mods/mods.ini` (`name=1/0`, file order = load order).
@@ -372,3 +372,82 @@ crash RVA `0x1BBB97F`. Yes/No ids are handled in the platform invoke
 hook and never forwarded; an unknown invoke while the restart prompt
 is up is also not forwarded (own page, null record), prompted clears,
 dirty is kept, next B re-prompts.
+
+## 5.1.7: B back fix (log + dump proven)
+
+Two faults combined. First, slot182 repeats: vanilla `0x1C5F810` acts
+only on `pressed==1`, but the platform hook treated held-button
+repeats (`pressed!=1`, ~16ms) as fresh presses, so one B hold
+cascaded settings -> installed -> exit. Own-page A/B repeats are now
+consumed (rate-limited log with the actual `pressed` value), every
+branch tests `pressed==1`, and the 600ms arm applies only to the
+handler entry that opened the page, not internal view switches.
+
+Second, the exit itself never took: registering an own `back`
+transition under the page type shadowed the inherited vanilla
+`back` (registered under ForzaSceneWithBack `0x7F0AFD0`, struct
+`0x7F0AF98`). The behavior ctor `0x2673400` collects own-type
+transitions first, so the instance held two `back` elements; stateflow
+binding bound the vanilla one, slot14 poll `0x263E5F0` first-matched
+the unbound own one, fire `0x4127940` no-oped and the queue cleared.
+Own pages must not register a `back` transition; inherit it.
+An exit watchdog also recovers the page (view/sel/rows/DataSource)
+if input still arrives on scene 1000 more than 1500ms after slot164
+queued back, instead of wedging at view=-1 with dead navigation.
+
+## 5.1.8: spacer persistence, enter-only rows, focus, slider/choice
+
+Spacer PartIds were `800M/850M + CarBodyId*40 + level` (up to
+~989M); fitted and owned spacers were both lost on restart while
+vanilla `List_Upgrade` Ids max at 16,620,016 (inference: save/load
+rejects the huge PartId). New IDs are small arithmetic encodings
+in the same proven INSERT form (no rank subquery/CTE: complex
+statements no-op in game exec; correlated rank cost 3.2s/side
+offline): front `6000000+((CarBodyId/1000)*10+CarBodyId%1000)*40
++level`, rear base `8000000`. Offline proof on the decrypted
+gamedb: 1091 stock bodies (same set front/rear), `CarBodyId%1000`
+in {0,1,2} so the encoding is injective, 32730 distinct IDs per
+side (front 6,098,801..7,388,430, rear 8,098,801..9,388,430),
+zero vanilla Ids in any `List_Upgrade*` table between 6.0M and
+10.0M. Old fitted/owned IDs are remapped once, deferred until
+the first game SQL touching `Career_Garage` (profile attached;
+not attached at startup batch drain), before that statement
+runs: `Profile0_Career_Garage.TrackSpacingFront/Rear` and
+`Profile0_Career_PurchasedParts` PartEnum 42/43, simple UPDATEs,
+each logged. Exec logging now prints full SQL for
+PurchasedParts / TrackSpacing / Career_Garage SET /
+INSERT INTO Profile / BEGIN / COMMIT. `FH4PlatformAddUpgrade`
+warns in the log for `id > 20000000`.
+
+Mods page rows: Installed / Updates / About / Link rows are
+enter-only (inline template without SpinnerContainer/arrows, no
+SelectedIndex/ItemsSource binding, left/right does nothing;
+Enabled is the top row of each mod's settings submenu, also in
+All settings; a stray view-0 write is log-ignored). Every row
+is named `ModsRow_<group>_<prop>` (group 0 prop 0 keeps vanilla
+`FirstItem`) for focus restore: A-enter saves the return
+selection, B-from-settings returns to it, focus is set with the
+exact vanilla slot148 recipe (FindName `0x3BEA230`, name ctor
+`0x3C25520`/destroy `0x3C26DE0`, typecheck
+`0x3B41120(elem, 0x3C15E80(0))`, `elem+0x80` vt[3], focus set
+`0x3CD40D0`), UI thread only, pending flag consumed by slot176
+on page open and immediately on in-page switches, exit watchdog
+recovery re-focuses, every attempt logs.
+
+Slider rows (type 1) render as vanilla sliders:
+`[rows] mymod_key=Label|1|min|max|step` (step optional, old
+`Label|type` still works), int descriptor from the same pool,
+`A_Converter_Identity`, `A_Style_Slider_Options_InItemsList`,
+literal `BindingProxy.A` label, `BindingProxy.B`
+`A_NumUnitConverter_NoUnit_0dp`, writes clamp to range, absent
+key defaults to min, write log rate-limited. Shipped real
+slider: Sell Car `Sell Price Percent` 10..100 step 5, default
+100 (unchanged price; read fresh at sell confirm). Choice rows
+(type 2): `[rows] mymod_key=Label|2|hp;kW;PS`, literal ArrayList
+ItemsSource of System:String items, index clamps to item count,
+absent key defaults to 0. Power Unit row is re-added under Mods
+Page (removed in 5.1.4 when only On/Off could render). All
+settings view uses the same emitters. Failure mode if AVUI
+rejects a literal collection/slider binding is an empty/dead
+row; the log names the write/clamp either way. Awaiting in-game
+proof like every build since 5.1.0; 5.1.7 zip is the rollback.

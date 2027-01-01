@@ -50,10 +50,27 @@ extern "C" __declspec(dllexport) void FH4ModInit(const char* mods_dir) {
         }
         _snprintf(sql, sizeof(sql), "DELETE FROM %s WHERE IsStock=0 AND Level BETWEEN 1 AND 30", tables[side]);
         q(sql);
+        // 5.1.8 spacer persistence: the old IDs (800M/850M +
+        // CarBodyId*40 + level, up to ~989M) fitted and bought fine
+        // in-session but both fitted and owned spacers were lost on
+        // restart, while vanilla List_Upgrade Ids max at 16,620,016.
+        // Inference: save/load rejects the huge PartId. New IDs are
+        // small arithmetic encodings, same proven INSERT form (no
+        // rank subquery / CTE: complex statements no-op in game
+        // exec, and a correlated rank cost 3.2s/side offline):
+        //   front 6000000 + ((CarBodyId/1000)*10 + CarBodyId%1000)*40 + level
+        //   rear  8000000 + ((CarBodyId/1000)*10 + CarBodyId%1000)*40 + level
+        // Offline proof (decrypted gamedb): 1091 stock bodies, same
+        // set front/rear, CarBodyId%1000 in {0,1,2} so the encoding
+        // is injective; 32730 distinct IDs per side, front
+        // 6,098,801..7,388,430, rear 8,098,801..9,388,430, and zero
+        // vanilla Ids in any List_Upgrade table between 6.0M and
+        // 10.0M. Old fitted/owned IDs are remapped by the platform
+        // exec detour once the profile DB is attached (5.1.8).
         std::string s = "INSERT INTO "; s += tables[side];
         s += " (Id,CarBodyId,Spacing,IsStock,Level,Price) SELECT ";
-        s += side ? "850000000" : "800000000";
-        s += "+s.CarBodyId*40+v.l,s.CarBodyId,v.l*0.005,0,v.l,v.l*50 FROM (SELECT DISTINCT CarBodyId FROM ";
+        s += side ? "8000000" : "6000000";
+        s += "+((s.CarBodyId/1000)*10+(s.CarBodyId%1000))*40+v.l,s.CarBodyId,v.l*0.005,0,v.l,v.l*50 FROM (SELECT DISTINCT CarBodyId FROM ";
         s += tables[side]; s += " WHERE IsStock=1) s CROSS JOIN (";
         for (int l = 1; l <= 30; l++) { if (l > 1) s += " UNION ALL "; char b[32]; _snprintf(b, sizeof(b), "SELECT %d AS l", l); s += b; }
         s += ") v";

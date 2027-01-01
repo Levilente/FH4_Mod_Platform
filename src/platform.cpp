@@ -219,6 +219,42 @@ static DWORD WINAPI heartbeat_thread(LPVOID){
       if(g_stage_seq!=last_seq){ last_seq=g_stage_seq; stall_warned=0; }
     }
 }
+// 5.1.8: case-insensitive substring for exec SQL classification.
+static bool sql_contains(const char* sql,const char* needle){
+ if(!sql||!needle||!*needle)return false;
+ size_t nl=strlen(needle);
+ for(const char* p=sql;*p;p++){
+   size_t i=0;
+   while(i<nl&&p[i]&&tolower((unsigned char)p[i])==tolower((unsigned char)needle[i]))i++;
+   if(i==nl)return true; }
+ return false; }
+// 5.1.8 spacer ID remap, deferred: the profile DB is not attached
+// when the startup SQL batch drains, so old huge spacer PartIds
+// (front 800M+CarBodyId*40+level, rear 850M+...) in the fitted
+// garage columns and owned-parts rows are remapped to the new
+// small IDs (fitmentplus.cpp) on the first game SQL that touches
+// Career_Garage -- proof the profile is attached -- before that
+// statement itself runs, so the game reads remapped IDs. Simple
+// individual UPDATEs only (complex statements no-op in game exec).
+// Inverse: level=old%40, CarBodyId=(old-base)/40 (integer div).
+static volatile LONG g_spacer_remap_done=0;
+static void spacer_id_remap(void* self,const char* trigger_sql){
+ if(InterlockedCompareExchange(&g_spacer_remap_done,1,0)!=0)return;
+ plat_log("spacer remap: first Career_Garage SQL, profile attached, remapping old huge spacer IDs before it runs: %.300s\n",
+   trigger_sql?trigger_sql:"(null)");
+ static unsigned char buf[65536];
+ const char* stmts[]={
+  "UPDATE Profile0_Career_Garage SET TrackSpacingFront=6000000+((((TrackSpacingFront-800000000)/40)/1000)*10+(((TrackSpacingFront-800000000)/40)%1000))*40+(TrackSpacingFront%40) WHERE TrackSpacingFront BETWEEN 800000000 AND 999999999",
+  "UPDATE Profile0_Career_Garage SET TrackSpacingRear=8000000+((((TrackSpacingRear-850000000)/40)/1000)*10+(((TrackSpacingRear-850000000)/40)%1000))*40+(TrackSpacingRear%40) WHERE TrackSpacingRear BETWEEN 850000000 AND 999999999",
+  "UPDATE Profile0_Career_PurchasedParts SET PartId=6000000+((((PartId-800000000)/40)/1000)*10+(((PartId-800000000)/40)%1000))*40+(PartId%40) WHERE PartEnum=42 AND PartId BETWEEN 800000000 AND 999999999",
+  "UPDATE Profile0_Career_PurchasedParts SET PartId=8000000+((((PartId-850000000)/40)/1000)*10+(((PartId-850000000)/40)%1000))*40+(PartId%40) WHERE PartEnum=43 AND PartId BETWEEN 850000000 AND 999999999",
+ };
+ for(int i=0;i<4;i++){ ULONGLONG s0=GetTickCount64();
+   memset(buf,0,sizeof(buf));
+   uint64_t r=g_orig_exec(self,buf,(void*)stmts[i],nullptr);
+   plat_log("spacer remap SQL %d/4 %llums -> %llu : %s\n",i+1,
+     (unsigned long long)(GetTickCount64()-s0),(unsigned long long)r,stmts[i]); }
+ plat_log("spacer remap done (fitted TrackSpacingFront/Rear + owned PartEnum 42/43)\n"); }
 static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
     std::vector<std::string> todo;
     EnterCriticalSection(&g_sql_lock);
@@ -246,6 +282,21 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
           (unsigned long long)(now-(ULONGLONG)last_tick),(long long)n,last_sql,cur);
       if(n<=300) plat_log("EXEC #%lld %.200s\n",(long long)n,cur);
       _snprintf(last_sql,sizeof last_sql,"%s",cur); last_tick=(LONG64)now; }
+    // 5.1.8: full SQL for purchase/persistence statements, so the
+    // log proves exactly what the game writes on buy/fit/save
+    // (spacer persistence audit). Everything else stays sampled.
+    if(sql&&!IsBadReadPtr(sql,1)){
+      const char* s=(const char*)sql;
+      if(sql_contains(s,"PurchasedParts")||sql_contains(s,"TrackSpacing")||
+         (sql_contains(s,"Career_Garage")&&sql_contains(s,"SET"))||
+         sql_contains(s,"INSERT INTO Profile")||
+         sql_contains(s,"BEGIN")||sql_contains(s,"COMMIT"))
+        plat_log("EXEC-FULL %.2000s\n",s);
+      // Deferred spacer remap (profile attached proof), before
+      // the triggering statement runs. Our remap statements call
+      // g_orig_exec directly, so they never re-enter here.
+      if(sql_contains(s,"Career_Garage")) spacer_id_remap(self,s);
+    }
     return g_orig_exec(self, out, sql, r9);
 }
 extern "C" __declspec(dllexport) void FH4PlatformAddSql(const char* sql) {
@@ -555,7 +606,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.1.6 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.1.8 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -744,10 +795,13 @@ extern "C" __declspec(dllexport) BOOL WINAPI FH4ProbeDllMain(HINSTANCE, DWORD, L
 // before every reader (mediapc page generation, mod loader, handler).
 // Missing file: write the shipped defaults (same relative order as
 // the 5.1.4 shipped ini, shipped DLLs only). Existing file: merge
-// only -- delete the stale Power Unit [rows] key (its 5.1.4 removal
-// must not be defeated on upgrade), stamp the modscommand version,
-// add any missing shipped [mods] keys with defaults. Existing values
-// and the order of present keys are never changed.
+// only -- stamp the modscommand version, add any missing shipped
+// [mods] keys with defaults, and (5.1.8) ensure the shipped
+// slider/choice [rows] declarations + their [settings] defaults
+// (Power Unit choice re-added now that choice rows render;
+// Sell Price Percent slider). [rows] declarations are
+// platform-owned rendering, so a stale form is overwritten;
+// existing [settings] values and toggle order are never changed.
 static void ensure_mods_ini(){
   std::wstring ini=g_mods_dir+L"\\mods.ini";
   if(GetFileAttributesW(ini.c_str())==INVALID_FILE_ATTRIBUTES){
@@ -757,11 +811,14 @@ static void ensure_mods_ini(){
                 "sellcar=1\nfitmentplus=1\n"
                 "[settings]\nautoshow_all=1\nliverymod_log=1\n"
                 "probe_verbose=1\nupdates_on_start=1\n"
+                "modscommand_powerunits=0\nsellcar_pricepercent=100\n"
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.6\n"
-                "[rows]\n");
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.1.8\n"
+                "[rows]\n"
+                "modscommand_powerunits=Power Unit|2|hp;kW;PS\n"
+                "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
       plat_log("mods.ini missing: wrote shipped defaults (6 mods, toggles at default)\n");
     } else plat_log("mods.ini missing and default write FAILED err=%lu\n",GetLastError());
@@ -773,12 +830,24 @@ static void ensure_mods_ini(){
   auto present=[&](const wchar_t* sec,const wchar_t* key)->bool{
     return GetPrivateProfileStringW(sec,key,L"\x01absent",buf,128,ini.c_str())>0
            && wcscmp(buf,L"\x01absent")!=0; };
-  if(present(L"rows",L"modscommand_powerunits")){
-    WritePrivateProfileStringW(L"rows",L"modscommand_powerunits",nullptr,ini.c_str());
-    plat_log("mods.ini merge: deleted stale [rows] modscommand_powerunits\n"); changes++; }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.6")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.6",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.6\n"); changes++; }
+  // 5.1.8 shipped [rows] declarations (platform-owned rendering):
+  // Power Unit choice (re-added, choice rows render now) and Sell
+  // Price Percent slider (the shipped real slider row). Overwrite
+  // a stale declaration form; add missing [settings] defaults
+  // only, never overwrite a user value.
+  const struct{const wchar_t* key; const wchar_t* decl; const wchar_t* def;} shipped_rows[]={
+    {L"modscommand_powerunits",L"Power Unit|2|hp;kW;PS",L"0"},
+    {L"sellcar_pricepercent",L"Sell Price Percent|1|10|100|5",L"100"}};
+  for(auto& r:shipped_rows){
+    if(!present(L"rows",r.key)||wcscmp(buf,r.decl)!=0){
+      WritePrivateProfileStringW(L"rows",r.key,r.decl,ini.c_str());
+      plat_log("mods.ini merge: ensured [rows] %ls=%ls\n",r.key,r.decl); changes++; }
+    if(!present(L"settings",r.key)){
+      WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
+      plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.1.8")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.1.8",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.1.8\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -816,7 +885,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.1.6 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.1.8 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -897,7 +966,10 @@ static const char* kVisProps[]={"CameraAngleOptions","SpeedometerOptions","Units
  "PartyPrivacyOptions","CrossPlayOptions","OnlineFreeroamRewindModeOptions","DriftHeadMotionOptions",
  "HorizonPromoCarLabelOptions","EnablePlayerLiveries","MinorNotifications",
  "ActivityInviteNotifications","CrossPlay","ShowLeaderboardTimesForAllPlatforms","PartyPrivacy"};
-struct PageSetting{std::string section,key,label;int type=0;};
+// 5.1.8: slider range/step and choice list ride along from the
+// [rows] declaration: label|1|min|max|step, label|2|a;b;c.
+struct PageSetting{std::string section,key,label;int type=0;
+ int min_v=0,max_v=100,step=1; std::string choices;};
 struct PageMod{std::string key,display,version,desc; std::vector<PageSetting> settings;};
 static std::string xml_esc(const std::string& s){std::string o;for(char c:s){if(c=='&')o+="&amp;";else if(c=='<')o+="&lt;";else if(c=='>')o+="&gt;";else if(c=='"')o+="&quot;";else o+=c;}return o;}
 static std::string prettify(const std::string& s){std::string o=s;bool up=true;for(size_t i=0;i<o.size();i++){if(o[i]=='_'||o[i]=='-'){o[i]=' ';up=true;}else if(up){o[i]=toupper((unsigned char)o[i]);up=false;}}return o;}
@@ -942,14 +1014,31 @@ static std::vector<PageMod> read_page_mods(const std::wstring& ini){
   std::string prefix=kv.first+"_";
   for(auto&sk:sections["settings"]) if(sk.first.rfind(prefix,0)==0) m.settings.push_back({"settings",sk.first,"",0});
   for(auto&sk:sections[kv.first]) if(sk.first!="Enabled") m.settings.push_back({kv.first,sk.first,"",0});
-  // [rows] declarations: <mod>_<key>=Label|type (5.1.3 setting-row API)
+  // [rows] declarations (5.1.3, extended 5.1.8, backward compat):
+  //   <mod>_<key>=Label|0            on/off
+  //   <mod>_<key>=Label|1|min|max|step   slider (step optional)
+  //   <mod>_<key>=Label|2|hp;kW;PS       choice
+  //   <mod>_<key>=Label|3            link (enter-only)
   for(auto&rk:sections["rows"]) if(rk.first.rfind(prefix,0)==0){
-    std::string lab=rk.second; int type=0; size_t bar=lab.find('|');
-    if(bar!=std::string::npos){ type=atoi(lab.substr(bar+1).c_str()); lab=lab.substr(0,bar); }
+    std::vector<std::string> parts; size_t at=0;
+    while(true){ size_t e=rk.second.find('|',at);
+      parts.push_back(rk.second.substr(at,e==std::string::npos?e:e-at));
+      if(e==std::string::npos)break; at=e+1; }
+    std::string lab=parts.empty()?"":parts[0];
+    int type=parts.size()>1?atoi(parts[1].c_str()):0;
+    PageSetting decl{"settings",rk.first,lab,type};
+    if(type==1){ decl.min_v=parts.size()>2?atoi(parts[2].c_str()):0;
+      decl.max_v=parts.size()>3?atoi(parts[3].c_str()):100;
+      decl.step=parts.size()>4?atoi(parts[4].c_str()):1;
+      if(decl.step<=0)decl.step=1;
+      if(decl.max_v<decl.min_v)decl.max_v=decl.min_v; }
+    if(type==2&&parts.size()>2) decl.choices=parts[2];
     bool found=false;
     for(auto&st:m.settings) if(st.section=="settings"&&st.key==rk.first){
-      st.label=lab; st.type=type; found=true; }
-    if(!found) m.settings.push_back({"settings",rk.first,lab,type}); }
+      st.label=decl.label; st.type=decl.type; st.min_v=decl.min_v;
+      st.max_v=decl.max_v; st.step=decl.step; st.choices=decl.choices;
+      found=true; }
+    if(!found) m.settings.push_back(decl); }
   if((int)m.settings.size()>11)m.settings.resize(11);
   mods.push_back(m); }
  return mods;}
@@ -965,7 +1054,7 @@ static void generate_mods_page(const std::wstring& mediapc){
  // manifest for modscommand (same order/settings the XAML was built from)
  { FILE*f=_wfopen((g_dir+L"\\fh4-mods\\mods-page.txt").c_str(),L"w");
    if(f){ for(size_t i=0;i<mods.size();i++){ fprintf(f,"mod|%s|%s|%s\n",mods[i].key.c_str(),mods[i].display.c_str(),mods[i].version.c_str());
-     for(auto&s:mods[i].settings)fprintf(f,"setting|%d|%s|%s|%d|%s\n",(int)i,s.section.c_str(),s.key.c_str(),s.type,setting_label(mods[i],s).c_str()); }
+     for(auto&s:mods[i].settings)fprintf(f,"setting|%d|%s|%s|%d|%s|%d|%d|%d|%s\n",(int)i,s.section.c_str(),s.key.c_str(),s.type,setting_label(mods[i],s).c_str(),s.min_v,s.max_v,s.step,s.choices.c_str()); }
      fclose(f); } }
  std::string titles,items,rows;
  // 5.0.2 audit: Visibility="{Binding <Object/int desc>, Converter=
@@ -973,19 +1062,24 @@ static void generate_mods_page(const std::wstring& mediapc){
  // only binds bool-typed descriptors there; vis getter never called,
  // every row visible). DataTrigger on the same descriptor subscribes
  // fine (vanilla precedent) and vis raises re-evaluate it.
- auto vis_style=[&](const char* target,int group){
-  // 5.0.3: vanilla forms only. ContentControl is default-namespace
-  // (never local:), SpinnerControl TargetType is {x:Type ...}, and
-  // DataTrigger value is explicit System:Int32 (first 8 vis
-  // descriptors are Object-typed, string "1" comparison unreliable).
-  bool spinner=std::string(target)=="SpinnerControl";
-  std::string elem=spinner?"local:SpinnerControl":"ContentControl";
+ auto vis_style=[&](const char* target,int group,const std::string& extra=""){
+  // 5.0.3: vanilla forms only. ContentControl/Slider are
+  // default-namespace (never local:), SpinnerControl TargetType
+  // is {x:Type ...}, and DataTrigger value is explicit
+  // System:Int32 (first 8 vis descriptors are Object-typed,
+  // string "1" comparison unreliable). 5.1.8: Slider branch
+  // (vanilla A_HUDOptions DriftHead sliders) + extra setters.
+  std::string t=target;
+  bool spinner=t=="SpinnerControl", slider=t=="Slider";
+  std::string elem=spinner?"local:SpinnerControl":t;
   return "<"+elem+".Style><Style TargetType=\""+
-    (spinner?"{x:Type local:SpinnerControl}":"ContentControl")+
+    (spinner?"{x:Type local:SpinnerControl}":t)+
     "\" BasedOn=\"{StaticResource "+(spinner
       ?"A_Style_SpinnerControl_Default_InItemsList"
+      :slider?"A_Style_Slider_Options_InItemsList"
       :"A_Style_ContentControl_ScreenTitleBlock")+
-    "}\"><Setter Property=\"Visibility\" Value=\"Collapsed\"/><Style.Triggers>"
+    "}\"><Setter Property=\"Visibility\" Value=\"Collapsed\"/>"+extra+
+    "<Style.Triggers>"
     "<DataTrigger Binding=\"{Binding "+kVisProps[group]+"}\">"
     "<DataTrigger.Value><System:Int32>1</System:Int32></DataTrigger.Value>"
     "<Setter Property=\"Visibility\" Value=\"Visible\"/></DataTrigger>"
@@ -1004,24 +1098,100 @@ static void generate_mods_page(const std::wstring& mediapc){
  auto dataitem=[&](const std::string& key,const std::string& head,const std::string& desc){
    items+="            <local:TileMenuDataItem x:Key=\""+key+"\" Heading=\""+xml_esc(head)+
      "\" Description=\""+xml_esc(desc)+"\" />\n"; };
- auto row=[&](const std::string& label,const std::string& tag,int prop,int group,bool first){
-   // Literal Label: shipped precedent in A_DebugThumbnailEditor (5.0.2 audit).
+ // 5.1.8 row kinds. Every row is named for focus restore:
+ // ModsRow_<group>_<prop>, except group0/prop0 which keeps the
+ // vanilla FirstItem name (page FocusManager + slot148 recipe).
+ // prop == selection index in every view by construction.
+ auto row_name=[&](int prop,int group){
+   return (group==0&&prop==0)?std::string("FirstItem")
+     :"ModsRow_"+std::to_string(group)+"_"+std::to_string(prop); };
+ auto row=[&](const std::string& label,const std::string& tag,int prop,int group){
+   // On/off spinner. Literal Label: shipped precedent in
+   // A_DebugThumbnailEditor (5.0.2 audit).
    rows+="                                        <local:SpinnerControl Label=\""+xml_esc(label)+"\" Tag=\"{StaticResource "+tag+"}\" SelectedIndex=\"{Binding "+kRowProps[prop]+
-     "}\" ItemsSource=\"{Binding OnOffOptions}\""+(first?" x:Name=\"FirstItem\"":"")+">"+
+     "}\" ItemsSource=\"{Binding OnOffOptions}\" x:Name=\""+row_name(prop,group)+"\">"+
      vis_style("SpinnerControl",group)+"</local:SpinnerControl>\n"; };
+ // Enter-only row (Installed/Updates/About/Link): no
+ // SelectedIndex/ItemsSource binding, inline template copied
+ // from vanilla A_Style_SpinnerControl_Default_Internal minus
+ // SpinnerContainer/arrows/item text, so no On/Off is shown and
+ // left/right does nothing. A is handled at page slot182.
+ auto row_enter=[&](const std::string& label,const std::string& tag,int prop,int group){
+   std::string tmpl=
+     "<Setter Property=\"Template\"><Setter.Value>"
+     "<ControlTemplate TargetType=\"local:SpinnerControl\">"
+     "<Grid VerticalAlignment=\"Center\" Margin=\"{DynamicResource A_Thickness_SpinnerMargin_Dynamic}\">"
+     "<Grid.ColumnDefinitions><ColumnDefinition Width=\"*\"/>"
+     "<ColumnDefinition Width=\"{DynamicResource A_GridLength_SpinnerWidth}\"/></Grid.ColumnDefinitions>"
+     "<Grid Grid.Column=\"0\">"
+     "<local:FZTextBlock x:Name=\"FZTextBlock_SpinnerLabelText\" "
+     "Text=\"{Binding Label, RelativeSource={RelativeSource TemplatedParent}, Converter={StaticResource A_StringToUpper}}\" "
+     "Style=\"{DynamicResource A_Style_FZTextBlock_SpinnerTitle_Dynamic}\" HorizontalAlignment=\"Left\"/>"
+     "</Grid></Grid>"
+     "<ControlTemplate.Triggers>"
+     "<Trigger Property=\"IsKeyboardFocusWithin\" Value=\"True\">"
+     "<Setter Property=\"Color\" TargetName=\"FZTextBlock_SpinnerLabelText\" "
+     "Value=\"{StaticResource A_Color_TextMenu_Text_Highlighted}\"/></Trigger>"
+     "</ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>";
+   rows+="                                        <local:SpinnerControl Label=\""+xml_esc(label)+"\" Tag=\"{StaticResource "+tag+
+     "}\" x:Name=\""+row_name(prop,group)+"\">"+
+     vis_style("SpinnerControl",group,tmpl)+"</local:SpinnerControl>\n"; };
+ // Slider row (type 1): vanilla HUDOptions DriftHead form --
+ // int descriptor from the same pool, Identity converter (already
+ // a page resource in the template), slider InItemsList style,
+ // literal BindingProxy.A label (style default is Tag.Heading,
+ // whose literal path is dead), BindingProxy.B plain number.
+ auto row_slider=[&](const std::string& label,const std::string& tag,int prop,int group,
+                     const PageSetting& s){
+   std::string extra=
+     "<Setter Property=\"local:BindingProxy.B\" Value=\"{Binding Value, "
+     "RelativeSource={RelativeSource Self}, Converter={StaticResource "
+     "A_NumUnitConverter_NoUnit_0dp}}\"/>";
+   rows+="                                        <Slider Value=\"{Binding "+std::string(kRowProps[prop])+
+     ", Converter={StaticResource A_Converter_Identity}}\" Tag=\"{StaticResource "+tag+
+     "}\" x:Name=\""+row_name(prop,group)+
+     "\" Minimum=\""+std::to_string(s.min_v)+"\" Maximum=\""+std::to_string(s.max_v)+
+     "\" SmallChange=\""+std::to_string(s.step)+"\" LargeChange=\"0\" TickFrequency=\""+
+     std::to_string(s.step)+"\" IsSnapToTickEnabled=\"True\" local:BindingProxy.A=\""+
+     xml_esc(label)+"\">"+vis_style("Slider",group,extra)+"</Slider>\n"; };
+ // Choice row (type 2): literal ArrayList ItemsSource of
+ // System:String items, SelectedIndex on the row descriptor.
+ // Failure mode if AVUI rejects the literal collection is an
+ // empty row; the write clamp + log name it.
+ auto row_choice=[&](const std::string& label,const std::string& tag,int prop,int group,
+                     const PageSetting& s){
+   std::string items_xml; size_t at=0;
+   while(true){ size_t e=s.choices.find(';',at);
+     std::string one=s.choices.substr(at,e==std::string::npos?e:e-at);
+     if(!one.empty())items_xml+="<System:String>"+xml_esc(one)+"</System:String>";
+     if(e==std::string::npos)break; at=e+1; }
+   if(items_xml.empty()){ plat_log("mods page choice row %s has no choices, rendering on/off\n",label.c_str());
+     row(label,tag,prop,group); return; }
+   rows+="                                        <local:SpinnerControl Label=\""+xml_esc(label)+"\" Tag=\"{StaticResource "+tag+"}\" SelectedIndex=\"{Binding "+kRowProps[prop]+
+     "}\" x:Name=\""+row_name(prop,group)+"\">"+
+     "<local:SpinnerControl.ItemsSource><Collections:ArrayList>"+items_xml+
+     "</Collections:ArrayList></local:SpinnerControl.ItemsSource>"+
+     vis_style("SpinnerControl",group)+"</local:SpinnerControl>\n"; };
+ // Dispatch by setting type; same emitter for settings + All.
+ auto row_setting=[&](const std::string& label,const std::string& tag,int prop,int group,
+                      const PageSetting& s){
+   if(s.type==1)row_slider(label,tag,prop,group,s);
+   else if(s.type==2)row_choice(label,tag,prop,group,s);
+   else if(s.type==3)row_enter(label,tag,prop,group);
+   else row(label,tag,prop,group); };
  for(size_t i=0;i<mods.size();i++){
    std::string tag="A_DataItem_Mod"+std::to_string(i);
-   dataitem(tag,mods[i].display+" "+mods[i].version,mods[i].desc+" A: settings. Left/right: on/off.");
-   row(mods[i].display+" "+mods[i].version,tag,(int)i,0,i==0); }
+   dataitem(tag,mods[i].display+" "+mods[i].version,mods[i].desc+" Press A for settings.");
+   row_enter(mods[i].display+" "+mods[i].version,tag,(int)i,0); }
  for(size_t i=0;i<mods.size();i++){
    std::string tag="A_DataItem_Mod"+std::to_string(i)+"Enabled";
    dataitem(tag,"Enabled","Enable or disable "+mods[i].display+". Applies on next start.");
-   row("Enabled",tag,0,(int)i+1,false);
+   row("Enabled",tag,0,(int)i+1);
    for(size_t j=0;j<mods[i].settings.size();j++){
      std::string stag="A_DataItem_Mod"+std::to_string(i)+"Set"+std::to_string(j);
      std::string lab=setting_label(mods[i],mods[i].settings[j]);
      dataitem(stag,lab,mods[i].display+" setting: "+lab+".");
-     row(lab,stag,(int)j+1,(int)i+1,false); } }
+     row_setting(lab,stag,(int)j+1,(int)i+1,mods[i].settings[j]); } }
  // 5.1.3: All settings / Updates / About views (FH3 MODS tab tiles).
  // Groups: 0 installed, 1..N settings, N+1 All, N+2 Updates, N+3 About,
  // bounded by the 14-descriptor vis pool (PartyPrivacy added, free in
@@ -1032,21 +1202,21 @@ static void generate_mods_page(const std::wstring& mediapc){
    for(size_t i=0;i<mods.size()&&prop<12;i++){
      std::string tag="A_DataItem_All"+std::to_string(prop);
      dataitem(tag,mods[i].display+": Enabled","Enable or disable "+mods[i].display+". Applies on next start.");
-     row(mods[i].display+": Enabled",tag,prop,nmods+1,false); prop++;
+     row(mods[i].display+": Enabled",tag,prop,nmods+1); prop++;
      for(size_t j=0;j<mods[i].settings.size()&&prop<12;j++){
        std::string stag="A_DataItem_All"+std::to_string(prop);
        std::string lab=mods[i].display+": "+setting_label(mods[i],mods[i].settings[j]);
        dataitem(stag,lab,mods[i].display+" setting.");
-       row(lab,stag,prop,nmods+1,false); prop++; } }
+       row_setting(lab,stag,prop,nmods+1,mods[i].settings[j]); prop++; } }
    plat_log("mods page All settings rows=%d (12 row-descriptor cap)\n",prop); }
  else plat_log("mods page All settings view skipped: %d mods over vis pool\n",nmods);
  if(nmods+2<14){ title("UPDATES",nmods+2);
    dataitem("A_DataItem_UpdCheck","Check for updates","Press A to check GitHub releases for the platform and mods.");
-   row("Check for updates","A_DataItem_UpdCheck",0,nmods+2,false);
+   row_enter("Check for updates","A_DataItem_UpdCheck",0,nmods+2);
    for(size_t i=0;i<mods.size()&&i+1<12;i++){
      std::string tag="A_DataItem_Upd"+std::to_string(i);
      dataitem(tag,mods[i].display+" "+mods[i].version,"Installed version of "+mods[i].display+".");
-     row(mods[i].display+" "+mods[i].version,tag,(int)i+1,nmods+2,false); } }
+     row_enter(mods[i].display+" "+mods[i].version,tag,(int)i+1,nmods+2); } }
  else plat_log("mods page Updates view skipped: %d mods over vis pool\n",nmods);
  if(nmods+3<14){ title("ABOUT",nmods+3);
    const char* about[][2]={{"FH4 Mod Platform","Native mod platform for Forza Horizon 4, port of the FH3 Mod Platform."},
@@ -1054,12 +1224,15 @@ static void generate_mods_page(const std::wstring& mediapc){
      {"Mods folder fh4-mods","Enable, disable and order mods in fh4-mods/mods.ini."},
      {"Log fh4-mods/platform.log","Every platform step logs there; the log names any failing step."}};
    for(int i=0;i<4;i++){ std::string tag="A_DataItem_About"+std::to_string(i);
-     dataitem(tag,about[i][0],about[i][1]); row(about[i][0],tag,i,nmods+3,false); } }
+     dataitem(tag,about[i][0],about[i][1]); row_enter(about[i][0],tag,i,nmods+3); } }
  else plat_log("mods page About view skipped: %d mods over vis pool\n",nmods);
  std::string xaml((const char*)kModsOptions,sizeof(kModsOptions));
  auto replace=[&](const char* marker,const std::string& with){
    size_t p=xaml.find(marker); if(p!=std::string::npos)xaml.replace(p,strlen(marker),with);
    else plat_log("mods page generate: marker %s MISSING\n",marker); };
+ // 5.1.8: Collections xmlns for literal ArrayList choice rows.
+ replace("xmlns:System=\"clr-namespace:System;assembly=mscorlib\"",
+   "xmlns:System=\"clr-namespace:System;assembly=mscorlib\"\n      xmlns:Collections=\"clr-namespace:System.Collections;assembly=mscorlib\"");
  replace("<!--MODS_TITLES-->",titles);
  replace("<!--MODS_DATAITEMS-->",items);
  replace("<!--MODS_ROWS-->",rows);
@@ -1444,7 +1617,17 @@ static void register_own_page(OwnPage* pg){
  pg->trans_vt[0]=transtypes[pg->index];
  pg->trans_vt[1]=base+0x1D46C50; pg->trans_vt[2]=base+0x1D46C70;
  own_trans_init(&pg->trans_back,(void*)pg->trans_vt,pg->back.c_str());
- register_transition(pg->type,&pg->trans_back,pg->back.c_str());
+ // 5.1.7: do NOT register an own "back" transition. Vanilla back is
+ // registered under ForzaSceneWithBack (0x7F0AFD0, struct 0x7F0AF98)
+ // and inherited by every options page. Registering a second "back"
+ // under pg->type put an unbound duplicate first in the behavior
+ // instance transition vector (ctor 0x2673400 collects own type
+ // first); slot14 poll 0x263E5F0 first-match fired the unbound own
+ // element, 0x4127940 no-oped, queue cleared, page stayed (log
+ // 18:17:04 queue 0->1, view=-1 wedged). Inherited element is the
+ // only "back" now, exactly like HUD.
+ if(pg->back=="back") plat_log("own back transition: inherited ForzaSceneWithBack back, own duplicate NOT registered %s\n",pg->name.c_str());
+ else register_transition(pg->type,&pg->trans_back,pg->back.c_str());
  plat_log("OWN page registered: %s behavior=%s scene=%d type=%p\n",pg->name.c_str(),pg->behavior.c_str(),pg->scene,pg->type);
  set_stage("platform","own-page-registered");
 }
@@ -1651,6 +1834,10 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
  if(!table||strncmp(table,"List_Upgrade",12)!=0||!FH4PlatformUpgradeOwnerCol(table)[0]){
    plat_log("add upgrade REJECTED unknown table: %s\n",table?table:"(null)"); return; }
  if(!owner_col||!owner_col[0])owner_col=FH4PlatformUpgradeOwnerCol(table);
+ // 5.1.8: vanilla List_Upgrade Ids max at 16,620,016; huge PartIds
+ // fit/buy in-session but are lost on save/load (spacer audit).
+ // Warn loudly, still queue (caller may know better).
+ if(id>20000000) plat_log("add upgrade WARNING id=%lld > 20000000: vanilla max is 16620016, huge PartIds are lost on save/load (5.1.8 spacer audit), use a small dense ID\n",id);
  plat_log("add upgrade %s owner_col=%s id=%lld owner=%lld level=%d price=%d\n",
    table,owner_col,id,owner,level,price);
  char sql[2048];
@@ -1661,7 +1848,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.6"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.1.8"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -1944,7 +2131,8 @@ static const int kRowPool=12;
 static const unsigned kVisDesc[]={0x7F0EB70,0x7F0EBF0,0x7F0EC70,0x7F0ECF0,0x7F0ED70,0x7F0EDF0,
  0x7F0EF70,0x7F0EFF0,0x7F0E170,0x7F0E1F0,0x7F0E270,0x7F0E2F0,0x7F0E370,0x7F0EA70};
 static const int kVisPool=14;
-struct SvcSetting{std::string section,key,label;int type=0;};
+struct SvcSetting{std::string section,key,label;int type=0;
+ int min_v=0,max_v=100,step=1; std::string choices;};
 struct SvcMod{std::string key,display,version; std::vector<SvcSetting> settings;};
 static std::vector<SvcMod> g_svc_mods;
 static void svc_load_manifest(){
@@ -1959,13 +2147,26 @@ static void svc_load_manifest(){
   if(p.size()>=4&&p[0]=="mod")g_svc_mods.push_back({p[1],p[2],p[3],{}});
   else if(p.size()>=4&&p[0]=="setting"){int i=atoi(p[1].c_str());
    if(i>=0&&i<(int)g_svc_mods.size())g_svc_mods[i].settings.push_back(
-     {p[2],p[3],p.size()>=6?p[5]:"",p.size()>=5?atoi(p[4].c_str()):0});} }
+     {p[2],p[3],p.size()>=6?p[5]:"",p.size()>=5?atoi(p[4].c_str()):0,
+      p.size()>=7?atoi(p[6].c_str()):0,p.size()>=8?atoi(p[7].c_str()):100,
+      p.size()>=9?atoi(p[8].c_str()):1,p.size()>=10?p[9]:""});} }
  fclose(f);
  mclg("manifest: %d mods\n",(int)g_svc_mods.size());
  for(size_t i=0;i<g_svc_mods.size();i++)mclg(" mod %d %s %s settings=%d\n",(int)i,g_svc_mods[i].key.c_str(),g_svc_mods[i].version.c_str(),(int)g_svc_mods[i].settings.size());
 }
 static volatile LONG g_view=-1; static volatile LONG g_restart_dirty=0,g_restart_prompted=0; static volatile LONG g_sel=0;
 static volatile LONG g_pending_a=0,g_pending_b=0;
+// 5.1.8 focus restore: return selection saved on A-enter from
+// Installed, restored on B-from-settings; pending focus request
+// (group/prop) set by set_view, consumed by slot176 on page
+// creation or immediately in set_view for in-page switches.
+static volatile LONG g_return_sel=0;
+static volatile LONG g_pending_focus=0,g_focus_group=0,g_focus_prop=0;
+// 5.1.7 exit watchdog: slot164 only queues "back"; if own page still
+// receives input >1500ms later transition failed, recover in place.
+static void* g_exit_page=nullptr; static volatile LONG g_exit_prev_view=0,g_exit_prev_sel=0;
+static volatile ULONGLONG g_exit_tick=0;
+static void disarm_exit_watchdog(const char* why){ if(g_exit_tick){mclg("exit watchdog disarmed (%s)\n",why);} g_exit_tick=0; g_exit_page=nullptr; }
 static void clear_pending(const char* why){
  long a=InterlockedExchange(&g_pending_a,0), b=InterlockedExchange(&g_pending_b,0);
  if(a||b)mclg("pending Enter/Esc cleared (%s) a=%ld b=%ld\n",why,a,b); }
@@ -2006,23 +2207,98 @@ static void raise_all(){
    mclg("raise vis %d\n",i);FH4PlatformRaiseProperty(g_ds,kVisDesc[i]);}
  for(int i=0;i<kRowPool;i++){mclg("raise row %d\n",i);FH4PlatformRaiseProperty(g_ds,kRowDesc[i]);}
  mclg("raise_all done view=%ld ds=%p\n",(long)g_view,g_ds); }
-static void set_view(long v,const char* why){
+// 5.1.8 focus a named row, exact vanilla slot148 recipe
+// (0x1AF9430, dump-disassembled): name string ctor 0x3C25520,
+// FindName 0x3BEA230(page,&name,&out), typecheck
+// 0x3B41120(elem,0x3C15E80(0)), destroy 0x3C26DE0, then
+// elem+0x80 subobject vt[3], focus set 0x3CD40D0(&out2,elem+0x80)
+// with refcount release on out2.second. UI thread only: called
+// from set_view (slot182/handler) and slot176, never poll.
+static void focus_row(void* page,int group,int prop,const char* why){
+ char name[64];
+ if(group==0&&prop==0)_snprintf(name,sizeof name,"FirstItem");
+ else _snprintf(name,sizeof name,"ModsRow_%d_%d",group,prop);
+ mclg("focus attempt %s group=%d prop=%d page=%p tid=%lu (%s)\n",
+   name,group,prop,page,GetCurrentThreadId(),why);
+ if(!page||IsBadReadPtr(page,0x1A0)||*(int*)((char*)page+0x198)!=1000){
+   mclg("focus %s skipped: page not own Mods page (scene=%d)\n",name,
+     page&&!IsBadReadPtr(page,0x1A0)?*(int*)((char*)page+0x198):-1);
+   return; }
+ unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+ typedef void* (*StrCtorFn)(void*,const char*,long long);
+ typedef void (*StrDtorFn)(void*);
+ typedef void* (*FindNameFn)(void*,void*,void*);
+ typedef void* (*TypeFn)(int);
+ typedef unsigned char (*TypeCheckFn)(void*,void*);
+ char strbuf[64]={0}; void* out=nullptr;
+ ((StrCtorFn)(base+0x3C25520))(strbuf,name,-1);
+ void* elem=((FindNameFn)(base+0x3BEA230))(page,strbuf,&out);
+ mclg("focus %s FindName elem=%p out=%p\n",name,elem,out);
+ if(elem&&!IsBadReadPtr(elem,0x88)){
+   void* type=((TypeFn)(base+0x3C15E80))(0);
+   unsigned char ok=((TypeCheckFn)(base+0x3B41120))(elem,type);
+   mclg("focus %s typecheck type=%p ok=%d\n",name,type,(int)ok);
+   if(!ok)elem=nullptr;
+ } else if(elem){ mclg("focus %s elem bad ptr, skipped\n",name); elem=nullptr; }
+ ((StrDtorFn)(base+0x3C26DE0))(strbuf);
+ if(!elem){ mclg("focus %s FAILED: element not found/typecheck, focus unchanged\n",name); return; }
+ void* sub=(char*)elem+0x80;
+ void** vt=*(void***)sub;
+ mclg("focus %s elem+0x80 vt=%p vt3=%p, calling vt[3] + focus set 0x3CD40D0\n",
+   name,(void*)vt,vt?vt[3]:nullptr);
+ if(!vt||IsBadReadPtr(vt,0x20)||!vt[3]){
+   mclg("focus %s FAILED: bad subobject vtable\n",name); return; }
+ typedef void (*Vt3Fn)(void*); ((Vt3Fn)vt[3])(sub);
+ struct{void* a; void* b;} out2={nullptr,nullptr};
+ typedef void* (*FocusFn)(void*,void*);
+ ((FocusFn)(base+0x3CD40D0))(&out2,sub);
+ mclg("focus %s set done out2=%p/%p\n",name,out2.a,out2.b);
+ if(out2.b&&!IsBadReadPtr(out2.b,16)){
+   if(--*(int*)((char*)out2.b+8)==0){
+     typedef void (*ReleaseFn)(void*);
+     ((ReleaseFn)(base+0x4B0570))(out2.b);
+     mclg("focus %s refcount released to zero\n",name); } }
+}
+static void set_view(long v,const char* why,ULONGLONG arm_ms=0,long sel=0){
  clear_pending("set_view");
- InterlockedExchange(&g_view,v); InterlockedExchange(&g_sel,0);
- g_arm_tick=GetTickCount64()+600;
- mclg("view -> %ld (%s) rows=%d\n",v,why,view_rows());
+ InterlockedExchange(&g_view,v);
+ int rows=view_rows();
+ if(sel<0)sel=0; if(rows>0&&sel>rows-1)sel=rows-1;
+ InterlockedExchange(&g_sel,sel);
+ g_arm_tick=GetTickCount64()+arm_ms;
+ mclg("view -> %ld (%s) rows=%d sel=%ld\n",v,why,rows,sel);
  set_stage("modscommand","view-switch");
- if(v>=0)raise_all(); }
+ if(v>=0){ raise_all();
+   int group=view_group(v);
+   InterlockedExchange(&g_focus_group,group);
+   InterlockedExchange(&g_focus_prop,(LONG)sel);
+   InterlockedExchange(&g_pending_focus,1);
+   // In-page switch (slot182, UI thread): own page already
+   // exists, focus now. Page-open switch (handler): g_svc_page
+   // is not the own page yet, slot176 consumes the pending flag.
+   if(g_svc_page&&!IsBadReadPtr(g_svc_page,0x1A0)&&
+      *(int*)((char*)g_svc_page+0x198)==1000){
+     InterlockedExchange(&g_pending_focus,0);
+     focus_row(g_svc_page,group,(int)sel,why); }
+   else mclg("focus pending group=%d prop=%ld, slot176 will consume (%s)\n",
+     group,sel,why);
+ } }
+// 5.1.8 default when the ini key is absent: slider = min,
+// choice = 0 (first item), on/off = 1. Shipped slider/choice
+// defaults are materialized in mods.ini by ensure_mods_ini.
+static int setting_default(const SvcSetting& s){
+ return s.type==1?s.min_v:s.type==2?0:1; }
 static int row_value(int prop){
  long v=g_view;
- if(v==0){ if(prop<(int)g_svc_mods.size())return FH4PlatformIniInt("mods.ini","mods",g_svc_mods[prop].key.c_str(),1); return 1; }
+ if(v==0) return 1; // enter-only rows, no value binding
  if(v>0&&v<=(long)g_svc_mods.size()){ const SvcMod& m=g_svc_mods[v-1];
   if(prop==0)return FH4PlatformIniInt("mods.ini","mods",m.key.c_str(),1);
-  if(prop-1<(int)m.settings.size())return FH4PlatformIniInt("mods.ini",m.settings[prop-1].section.c_str(),m.settings[prop-1].key.c_str(),1);
+  if(prop-1<(int)m.settings.size()){ const SvcSetting& s=m.settings[prop-1];
+    return FH4PlatformIniInt("mods.ini",s.section.c_str(),s.key.c_str(),setting_default(s)); }
   return 1; }
  if(v==101){ int c=0;
   for(auto&m:g_svc_mods){ if(c==prop)return FH4PlatformIniInt("mods.ini","mods",m.key.c_str(),1); c++;
-   for(auto&st:m.settings){ if(c==prop)return FH4PlatformIniInt("mods.ini",st.section.c_str(),st.key.c_str(),1); c++; } }
+   for(auto&st:m.settings){ if(c==prop)return FH4PlatformIniInt("mods.ini",st.section.c_str(),st.key.c_str(),setting_default(st)); c++; } }
   return 1; }
  return 1; }
 // 5.1.5: one enabled-write path for all three toggle sites
@@ -2055,8 +2331,11 @@ static void row_write(int prop,int val){
  // and fires no notify (5.1.5).
  std::string section,key,mod_key; bool is_enabled=false,is_bool=true,found=false;
  const SvcSetting* setting=nullptr; const char* what="";
- if(v==0){ if(prop<(int)g_svc_mods.size()){ section="mods";
-   key=mod_key=g_svc_mods[prop].key; is_enabled=found=true; what="toggle mod"; } }
+ // 5.1.8: Installed rows are enter-only (no value binding);
+ // Enabled lives at the top of each mod's settings submenu
+ // (and in All settings). A stray write here is log-ignored.
+ if(v==0){ mclg("row write ignored view0 prop=%d val=%d (enter-only Installed row)\n",prop,val);
+   return; }
  else if(v>0&&v<=(long)g_svc_mods.size()){ const SvcMod& m=g_svc_mods[v-1];
   if(prop==0){ section="mods"; key=mod_key=m.key;
     is_enabled=found=true; what="enabled"; }
@@ -2075,8 +2354,27 @@ static void row_write(int prop,int val){
  if(!found){
   if(v==102||v==103)mclg("row write ignored in view %ld prop=%d val=%d (info rows)\n",v,prop,val);
   return; }
+ if(setting&&setting->type==3){
+   mclg("row write ignored %s/%s val=%d (enter-only link row)\n",
+     section.c_str(),key.c_str(),val); return; }
  if(is_bool&&(val<0||val>1)){ mclg("row write clamp %s/%s %d -> %d (bool row)\n",
    section.c_str(),key.c_str(),val,val?1:0); val=val?1:0; }
+ // 5.1.8 slider clamp to declared range; choice clamp to item
+ // count. Slider writes can arrive in bursts while dragging, so
+ // the write log below is rate-limited for slider rows.
+ if(setting&&setting->type==1&&(val<setting->min_v||val>setting->max_v)){
+   int clamped=val<setting->min_v?setting->min_v:setting->max_v;
+   mclg("row write clamp %s/%s %d -> %d (slider %d..%d)\n",
+     section.c_str(),key.c_str(),val,clamped,setting->min_v,setting->max_v);
+   val=clamped; }
+ if(setting&&setting->type==2){
+   int n=0; if(!setting->choices.empty()){ n=1;
+     for(char c:setting->choices)if(c==';')n++; }
+   int hi=n>0?n-1:0;
+   if(val<0||val>hi){ int clamped=val<0?0:hi;
+     mclg("row write clamp %s/%s %d -> %d (choice 0..%d)\n",
+       section.c_str(),key.c_str(),val,clamped,hi);
+     val=clamped; } }
  int cur=0;
  if(ini_current_int(section,key,&cur)&&cur==val){
    mclg("row write unchanged %s/%s=%d, skipped (no ini write/dirty/notify)\n",
@@ -2084,7 +2382,11 @@ static void row_write(int prop,int val){
  if(is_enabled){ write_enabled(mod_key,val);
    mclg("%s %s=%d (next start)\n",what,mod_key.c_str(),val); return; }
  FH4PlatformIniSetInt("mods.ini",section.c_str(),key.c_str(),val);
- mclg("%s %s/%s=%d\n",what,section.c_str(),key.c_str(),val);
+ if(setting&&setting->type==1){
+   static volatile ULONGLONG last_slider_log=0; ULONGLONG now=GetTickCount64();
+   if(now-last_slider_log>=1000){ last_slider_log=now;
+     mclg("%s %s/%s=%d (slider, log rate-limited 1s)\n",what,section.c_str(),key.c_str(),val); } }
+ else mclg("%s %s/%s=%d\n",what,section.c_str(),key.c_str(),val);
  notify_row_write(section,key,val); }
 static int desc_index(const unsigned* pool,int n,void* desc){
  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
@@ -2104,7 +2406,7 @@ static void* vis_getter(void* out,void* desc,void* obj){
  if(i>=0&&InterlockedExchange(&g_vis_logged[i],1)==0)
    mclg("vis getter group %d first call view=%ld -> %d\n",i,(long)g_view,v);
  return FH4PlatformBoxInt(out,v); }
-static void restore_rows();
+static void restore_rows(); static void install_rows();
 static void exit_own_page(void* page,const char* why);
 typedef void (*Slot182Fn)(void*,unsigned,int); static Slot182Fn g_orig182=nullptr;
 typedef void (*InvokeFn)(void*); static InvokeFn g_orig_invoke=nullptr;
@@ -2173,8 +2475,10 @@ static void exit_own_page(void* page,const char* why){
    if(popup)return;
    InterlockedExchange(&g_restart_prompted,0);
    mclg("restart prompt FAILED to show (null), exiting page anyway (%s)\n",why); }
+ g_exit_page=page; g_exit_prev_view=g_view; g_exit_prev_sel=g_sel; g_exit_tick=GetTickCount64();
  InterlockedExchange(&g_view,-1);
- g_ds=nullptr; // 5.1.4: no stale DataSource across page sessions
+ // 5.1.7: keep g_ds for watchdog recovery; handler/slot176 clear it
+ // on confirmed exit / next open.
  mclg("view -> -1 (B from installed, firing back, %s)\n",why); restore_rows();
  // 5.0.3: do NOT FireTransition the back struct. Transition-command
  // handler 0x1F7D170 reads page+0x498/+0x420 (beyond the 0x400 own
@@ -2188,69 +2492,83 @@ static void exit_own_page(void* page,const char* why){
  mclg("firing back via vanilla slot164 page=%p ctx=%p ctx_e8=%u queue=%lld flag334=%u (%s)\n",page,
    ctx,ctx?*(unsigned char*)((char*)ctx+0xE8):0,qlen(),
    *(unsigned*)((char*)page+0x334),why);
- typedef int (*BackFn)(void*); int ok=((BackFn)(base+0x1C5D820))(page);
+ typedef unsigned char (*BackFn)(void*); unsigned char ok=((BackFn)(base+0x1C5D820))(page);
  mclg("back slot164 returned %d queue_after=%lld (%s)\n",ok,qlen(),why); }
 static void slot182(void* page,unsigned action,int pressed){
+ bool own=page&&*(int*)((char*)page+0x198)==1000;
+ bool ab=(action==0xF4240||action==0xF423F);
+ // 5.1.7: vanilla slot182 0x1C5F810 acts only on pressed==1.
+ // Held-button repeats (pressed!=1, ~16ms) were treated as fresh
+ // presses: one B hold cascaded settings->installed->exit (log
+ // 18:17:04.912 view9->0, .939 exit with no pressed=1 line).
+ if(own&&ab&&pressed!=1){
+   if(pressed==0){ if(g_orig182)g_orig182(page,action,pressed); }
+   else { static volatile ULONGLONG last_repeat_log=0; ULONGLONG now=GetTickCount64();
+     if(now-last_repeat_log>=1000){ last_repeat_log=now;
+       mclg("slot182 repeat action=0x%X pressed=%d consumed view=%ld sel=%ld\n",action,pressed,(long)g_view,(long)g_sel); } }
+   return; }
  if(pressed==1) mclg("slot182 action=0x%X pressed=%d view=%ld sel=%ld tid=%lu page=%p scene=%d ctx=%p flag334=%u\n",
    action,pressed,(long)g_view,(long)g_sel,GetCurrentThreadId(),page,
    page?*(int*)((char*)page+0x198):-1,
    page?*(void**)((char*)page+0x280):nullptr,
    page?*(unsigned*)((char*)page+0x334):0);
- bool own=page&&*(int*)((char*)page+0x198)==1000;
- // 5.1.4: restart prompt open: our A/B handling must not run behind
- // it. Vanilla orig still gets the action (modal popup input is the
- // game's), pending keyboard requests are dropped.
- if(own&&pressed&&g_restart_prompted&&g_restart_dirty&&
-    (action==0xF4240||action==0xF423F)){
+ if(!own&&pressed==1&&g_exit_tick){ disarm_exit_watchdog("input on non-own page"); g_ds=nullptr; }
+ if(own&&pressed==1&&g_exit_tick&&page==g_exit_page&&g_view<0){
+   ULONGLONG elapsed=GetTickCount64()-g_exit_tick;
+   if(elapsed<=1500){ if(ab){ mclg("slot182 action=0x%X swallowed, exit in flight elapsed=%llums\n",action,(unsigned long long)elapsed); return; } }
+   else { long pv=g_exit_prev_view, ps=g_exit_prev_sel;
+     mclg("exit watchdog RECOVER elapsed=%llums prev_view=%ld prev_sel=%ld flag334=%u ctx=%p: back transition did not take, restoring page, press again\n",
+       (unsigned long long)elapsed,pv,ps,*(unsigned*)((char*)page+0x334),*(void**)((char*)page+0x280));
+     disarm_exit_watchdog("recovered"); clear_pending("exit recovery");
+     install_rows(); InterlockedExchange(&g_view,pv); InterlockedExchange(&g_sel,ps);
+     g_arm_tick=GetTickCount64(); raise_all();
+     focus_row(page,view_group(pv),(int)ps,"exit watchdog recovery");
+     return; } }
+ if(own&&pressed==1&&g_restart_prompted&&g_restart_dirty&&ab){
    clear_pending("restart prompt open");
    mclg("slot182 action=0x%X ignored behind restart prompt (vanilla only)\n",action);
    if(g_orig182)g_orig182(page,action,pressed); return; }
- // 5.1.3 A-crash fix: Accept (0xF4240, log-proven) handled HERE on the
- // UI thread. Poll-thread raise_all crashed at 0x3CF2B66: AVUI
- // Visibility setter needs TLS UI context, null on the poll thread.
- if(action==0xF4240&&pressed&&own&&g_view==0&&
+ long pend_a=(own&&pressed==1&&action==0xF4240)?InterlockedExchange(&g_pending_a,0):0;
+ long pend_b=(own&&pressed==1&&action==0xF423F)?InterlockedExchange(&g_pending_b,0):0;
+ if(action==0xF4240&&pressed==1&&own&&g_view==0&&
     GetTickCount64()>=g_arm_tick&&g_sel>=0&&g_sel<(long)g_svc_mods.size()){
-   mclg("A slot182 open settings mod %ld %s\n",(long)g_sel,g_svc_mods[g_sel].key.c_str());
-   set_view(g_sel+1,"A slot182"); return; }
- // 5.1.4: pending Enter consumed ONLY by Accept (0xF4240), pending
- // Esc ONLY by back (0xF423F, B below); any other action (dpad
- // toggle etc.) must not consume them.
- if(action==0xF4240&&pressed&&own&&InterlockedExchange(&g_pending_a,0)&&g_view==0&&
-    GetTickCount64()>=g_arm_tick&&g_sel>=0&&g_sel<(long)g_svc_mods.size()){
-   mclg("pending Enter consumed in slot182, open settings mod %ld\n",(long)g_sel);
-   set_view(g_sel+1,"Enter queued"); return; }
- if(action==0xF423F&&pressed&&own&&InterlockedExchange(&g_pending_b,0)){
-   if(g_view>0&&g_view<=(long)g_svc_mods.size()){ set_view(0,"Esc queued"); return; }
-   exit_own_page(page,"Esc queued"); return; }
- if(action==0xF4240&&pressed&&own&&g_view>0&&g_view<=(long)g_svc_mods.size()&&
+   mclg("A slot182 open settings mod %ld %s%s\n",(long)g_sel,g_svc_mods[g_sel].key.c_str(),pend_a?" (Enter queued)":"");
+   InterlockedExchange(&g_return_sel,g_sel);
+   mclg("return sel saved %ld for B-from-settings focus restore\n",(long)g_return_sel);
+   set_view(g_sel+1,pend_a?"Enter queued":"A slot182"); return; }
+ if(action==0xF4240&&pressed==1&&own&&g_view>0&&g_view<=(long)g_svc_mods.size()&&
     GetTickCount64()>=g_arm_tick&&g_sel>0){
    const SvcMod& m=g_svc_mods[g_view-1];
    if(g_sel-1<(long)m.settings.size()&&m.settings[g_sel-1].type==3){
      mclg("A slot182 link row %s/%s\n",m.key.c_str(),m.settings[g_sel-1].key.c_str());
      notify_row_write(m.settings[g_sel-1].section,m.settings[g_sel-1].key,1);
      return; } }
- if(action==0xF4240&&pressed&&own&&g_view==102&&g_sel==0&&
+ if(action==0xF4240&&pressed==1&&own&&g_view==102&&g_sel==0&&
     GetTickCount64()>=g_arm_tick){
    mclg("A slot182 check for updates\n"); FH4PlatformCheckUpdates(); return; }
- if(action==0xF423F&&pressed&&g_view>0&&g_view<=(long)g_svc_mods.size()&&own){
-   set_view(0,"B from settings"); return; }
- if(action==0xF423F&&pressed&&own){
-   exit_own_page(page,"slot182 B"); return; }
- // 5.1.5: unhandled Accept on our own page is consumed here, never
- // falls through to vanilla orig182 behind our rows.
- if(own&&pressed&&action==0xF4240){
+ if(action==0xF423F&&pressed==1&&own){
+   if(g_view>0&&g_view<=(long)g_svc_mods.size()){
+     set_view(0,pend_b?"Esc queued":"B from settings",0,g_return_sel); return; }
+   exit_own_page(page,pend_b?"Esc queued":"slot182 B"); return; }
+ if(own&&pressed==1&&action==0xF4240){
    mclg("A ignored in view %ld (consumed, no vanilla fallthrough)\n",(long)g_view);
    return; }
  if(g_orig182)g_orig182(page,action,pressed); }
 typedef void (*Slot176Fn)(void*); static Slot176Fn g_orig176=nullptr;
 static void slot176(void* page){
+ if(g_exit_tick&&page!=g_exit_page){ disarm_exit_watchdog("different page created"); g_ds=nullptr; }
  g_svc_page=page;
  mclg("mods/hud page created page=%p view=%ld (view>=0 means OWN Mods page)\n",page,(long)g_view);
  if(g_orig176)g_orig176(page);
  mclg("page orig176 done ds=%p view=%ld\n",g_ds,(long)g_view);
  // 5.1.4: raise only when the created page IS the own Mods page
  // (scene 1000); a vanilla HUD page must not get our raises.
- if(g_view>=0&&page&&*(int*)((char*)page+0x198)==1000)raise_all();
+ if(g_view>=0&&page&&*(int*)((char*)page+0x198)==1000){ raise_all();
+   // 5.1.8: consume pending focus request from set_view (page
+   // open path; in-page switches focus immediately in set_view).
+   if(InterlockedExchange(&g_pending_focus,0))
+     focus_row(page,(int)g_focus_group,(int)g_focus_prop,"slot176 pending focus");
+   else mclg("slot176 no pending focus request\n"); }
  else if(g_view>=0)mclg("slot176 raise skipped: scene=%d not own page\n",
    page?*(int*)((char*)page+0x198):-1); }
 static volatile LONG g_row_logged[12]={};
@@ -2382,7 +2700,8 @@ static void handler_common(void* page,int which){
  if(want>0&&view_group(want)>=kVisPool){
    mclg("handler view %ld over vis pool (%d mods), falling back to installed\n",want,(int)g_svc_mods.size());
    want=0; }
- set_view(want,"Mods tile/tab opened");
+ disarm_exit_watchdog("handler open");
+ set_view(want,"Mods tile/tab opened",600);
  mclg("handler: finding mods_page transition\n");
  void* trans=FH4PlatformFindTransition(0x7F1C2E0,"mods_page");
  mclg("handler page+0x280=%p trans=%p trans_id=%u\n",*(void**)((char*)page+0x280),trans,trans?*(unsigned*)((char*)trans+8):0);
@@ -2397,7 +2716,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.1.6 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.1.8 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
