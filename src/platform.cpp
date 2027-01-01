@@ -17,6 +17,7 @@
 #include <shellapi.h>
 #include <cstdlib>
 #include <clocale>
+#include <cmath>
 #include "dualsense_platform.h"
 
 static HMODULE g_real = nullptr;
@@ -1683,7 +1684,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.6 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.7 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1894,7 +1895,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.6\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.7\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1941,9 +1942,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.6")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.6",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.6\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.7")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.7",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.7\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1981,7 +1982,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.6 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.7 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2954,7 +2955,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.6"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.7"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -3309,73 +3310,164 @@ static void svc_load_manifest(){
  for(size_t i=0;i<g_svc_mods.size();i++)mclg(" mod %d %s %s settings=%d\n",(int)i,g_svc_mods[i].key.c_str(),g_svc_mods[i].version.c_str(),(int)g_svc_mods[i].settings.size());
 }
 static volatile LONG g_view=-1;
-// DualSense game-state v1 (dualsense.gamestate.v1): context from
-// proven signals only; telemetry fields stay -1 with valid_mask
-// bit clear until a player-car anchor is proven. Never faked.
-struct FH4GameState{ unsigned size,seq,valid_mask; int context; //0 unknown 1 driving 2 menu 3 garage/shop
+// DualSense game-state v1. 5.2.7: fresh dynamics ticking is NOT
+// driving (garage preview is simulated with frozen velocity
+// 21-24 m/s and frozen position, log-proven 2027-01-01). Speed is
+// position-delta ground speed; context discriminates by physical
+// consistency. Scalar +0x1880 and velocity +0x120 are log-only
+// comparators. Stationary-from-unknown stays context 0, not faked.
+struct FH4GameState{ unsigned size,seq,valid_mask; int context;
  int garage_id; float rpm,speed_kmh,throttle,brake,clutch,steering;
  int gear; float wheel_slip[4]; int surface[4]; int collision;
  unsigned ui_event_seq; unsigned long long tick_ms; };
 static FH4GameState g_gamestate{};
-// 5.2.4 player-car telemetry: iface vtable 0x5B64190 slot437 heartbeat
-// (dump-proven byte getter obj+0x10EF8); this=iface=obj+0x560.
-// Dominant this = player (nitro census). Fields dump-proven:
-// speed m/s obj+0x1880, engine rad/s obj+0x6AC, gear byte obj+0x100C
-// (0=R,1..10,11=N), applied controls obj+0x1D70 throttle/brake/steer/
-// clutch, wheels obj+0x1DB0 stride 0x15E0 surface byte wheel+0x1A1,
-// damage channels obj+0x6B4 etc = collision consequence. Slip field
-// unidentified: stays -1, valid bit clear, never faked.
 static void* g_dyn_obj=nullptr; static volatile ULONGLONG g_dyn_tick=0;
 static void* g_dyn_orig437=nullptr; static volatile LONG g_dyn_hits=0;
 static void* g_dyn_vt=nullptr;
+static SRWLOCK g_dyn_lock=SRWLOCK_INIT;
+struct DynSampler{
+ void* cand=nullptr; int cand_hits=0;
+ ULONGLONG last_sample=0,last_log=0,last_vel_change=0;
+ float prev_vel[3]={}; bool have_vel=false;
+ ULONGLONG vel_ring[128]={}; int vel_head=0;
+ float anchor[3]={},anchor110[3]={}; ULONGLONG anchor_tick=0;
+ bool anchor_valid=false,pos_valid=false;
+ float pos_speed=0,pos110_speed=0,vel_mag=0,scalar1880=0;
+ float pos[3]={},vel[3]={};
+ int context=0; const char* reason="unknown";
+ ULONGLONG drive_since=0,incons_since=0;
+};
+static DynSampler g_dyn;
+static float dyn_f(void* o,unsigned off){ return *(float*)((char*)o+off); }
+static void dyn_log_locked(ULONGLONG now,bool force){
+ if(!force&&now-g_dyn.last_log<2000)return;
+ if(now-g_dyn.last_log<500)return;
+ g_dyn.last_log=now;
+ int ch=0; for(ULONGLONG t:g_dyn.vel_ring) if(t&&now-t<500)ch++;
+ plat_log("telemetry: ctx=%d reason=%s obj=%p dyn_age=%llums vel=(%.2f,%.2f,%.2f) |vel|=%.2f scalar1880=%.2f pos40=(%.1f,%.1f,%.1f) pos_speed=%.2f pos110_speed=%.2f pos_valid=%d vel_changes_500=%d vel_change_age=%llums\n",
+  g_dyn.context,g_dyn.reason,g_dyn_obj,(unsigned long long)(now-(ULONGLONG)g_dyn_tick),
+  g_dyn.vel[0],g_dyn.vel[1],g_dyn.vel[2],g_dyn.vel_mag,g_dyn.scalar1880,
+  g_dyn.pos[0],g_dyn.pos[1],g_dyn.pos[2],g_dyn.pos_speed,g_dyn.pos110_speed,
+  g_dyn.pos_valid?1:0,ch,
+  (unsigned long long)(g_dyn.last_vel_change?now-g_dyn.last_vel_change:999999));
+}
+static void dyn_sample(void* obj,ULONGLONG now){
+ AcquireSRWLockExclusive(&g_dyn_lock);
+ if(obj!=g_dyn_obj){ ReleaseSRWLockExclusive(&g_dyn_lock); return; }
+ g_dyn.last_sample=now;
+ float vel[3]={dyn_f(obj,0x120),dyn_f(obj,0x124),dyn_f(obj,0x128)};
+ float pos[3]={dyn_f(obj,0x40),dyn_f(obj,0x44),dyn_f(obj,0x48)};
+ float pos110[3]={dyn_f(obj,0x110),dyn_f(obj,0x114),dyn_f(obj,0x118)};
+ bool finite=true;
+ for(int i=0;i<3;i++) finite=finite&&std::isfinite(vel[i])&&std::isfinite(pos[i])&&std::isfinite(pos110[i]);
+ if(!finite){ g_dyn.anchor_valid=false; g_dyn.pos_valid=false;
+   ReleaseSRWLockExclusive(&g_dyn_lock); return; }
+ memcpy(g_dyn.vel,vel,sizeof vel); memcpy(g_dyn.pos,pos,sizeof pos);
+ g_dyn.vel_mag=sqrtf(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2]);
+ g_dyn.scalar1880=dyn_f(obj,0x1880);
+ if(g_dyn.have_vel&&(fabsf(vel[0]-g_dyn.prev_vel[0])>1e-5f||
+    fabsf(vel[1]-g_dyn.prev_vel[1])>1e-5f||fabsf(vel[2]-g_dyn.prev_vel[2])>1e-5f)){
+   g_dyn.vel_ring[g_dyn.vel_head++&127]=now; g_dyn.last_vel_change=now; }
+ memcpy(g_dyn.prev_vel,vel,sizeof vel); g_dyn.have_vel=true;
+ if(!g_dyn.anchor_valid||now-g_dyn.anchor_tick>600){
+   memcpy(g_dyn.anchor,pos,sizeof pos); memcpy(g_dyn.anchor110,pos110,sizeof pos110);
+   g_dyn.anchor_tick=now; g_dyn.anchor_valid=true; g_dyn.pos_valid=false;
+ } else if(now-g_dyn.anchor_tick>=100){
+   float dt=(now-g_dyn.anchor_tick)/1000.0f;
+   float dx=pos[0]-g_dyn.anchor[0],dy=pos[1]-g_dyn.anchor[1],dz=pos[2]-g_dyn.anchor[2];
+   float raw=sqrtf(dx*dx+dy*dy+dz*dz)/dt;
+   float ex=pos110[0]-g_dyn.anchor110[0],ey=pos110[1]-g_dyn.anchor110[1],ez=pos110[2]-g_dyn.anchor110[2];
+   float raw110=sqrtf(ex*ex+ey*ey+ez*ez)/dt;
+   if(raw>160.0f){ g_dyn.pos_valid=false; }
+   else{
+     if(raw<0.05f&&g_dyn.vel_mag<0.5f)raw=0;
+     g_dyn.pos_speed=g_dyn.pos_valid?0.5f*g_dyn.pos_speed+0.5f*raw:raw;
+     g_dyn.pos110_speed=raw110<160.0f?raw110:0;
+     g_dyn.pos_valid=true;
+   }
+   memcpy(g_dyn.anchor,pos,sizeof pos); memcpy(g_dyn.anchor110,pos110,sizeof pos110);
+   g_dyn.anchor_tick=now;
+ }
+ int ch=0; for(ULONGLONG t:g_dyn.vel_ring) if(t&&now-t<500)ch++;
+ bool vel_live=g_dyn.last_vel_change&&now-g_dyn.last_vel_change<300&&ch>=8;
+ bool moving=g_dyn.pos_valid&&g_dyn.pos_speed>0.5f&&
+   fabsf(g_dyn.pos_speed-g_dyn.vel_mag)<=std::max(2.0f,0.35f*g_dyn.vel_mag);
+ bool moving2=g_dyn.pos_valid&&vel_live&&g_dyn.pos_speed>0.25f;
+ bool inconsistent=g_dyn.pos_valid&&g_dyn.vel_mag>2.0f&&
+   g_dyn.pos_speed<0.25f&&!vel_live;
+ int old=g_dyn.context;
+ if(moving||moving2){
+   if(!g_dyn.drive_since)g_dyn.drive_since=now;
+   g_dyn.incons_since=0;
+   if(now-g_dyn.drive_since>=100){g_dyn.context=1;g_dyn.reason="pos-delta-moving";}
+ } else if(inconsistent){
+   if(!g_dyn.incons_since)g_dyn.incons_since=now;
+   g_dyn.drive_since=0;
+   if(now-g_dyn.incons_since>=500){g_dyn.context=3;g_dyn.reason="inconsistent-frozen-velocity";}
+ } else { g_dyn.drive_since=0; g_dyn.incons_since=0;
+   if(g_dyn.context==1)g_dyn.reason="driving-latched-stationary-consistent"; }
+ dyn_log_locked(now,g_dyn.context!=old);
+ ReleaseSRWLockExclusive(&g_dyn_lock);
+}
 static unsigned char dyn_slot437(void* self){
-  // 5.2.6: NO logging, NO IsBadReadPtr, NO GetModuleHandle per call.
-  // Slot437 runs for every dynamics object (player + AI/traffic,
-  // ~15 rotating in the 5.2.5 log); logging each switch with a file
-  // open/flush/close on the physics thread was the driving lag.
-  // Installed AFTER mods load (see loader) so Nitro/Airride identity
-  // checks see vanilla/foreign-chain as designed, not platform first:
-  // 5.2.5 early install made nitromod failsafe-inert (identity
-  // mismatch slot437) = no nitro at all.
+  // No per-call log (5.2.6 lag). Installed AFTER mods load.
   if(self){ void* obj=(char*)self-0x560;
     if(*(void**)obj==g_dyn_vt){
-      g_dyn_obj=obj; g_dyn_tick=GetTickCount64(); InterlockedIncrement(&g_dyn_hits); } }
+      ULONGLONG now=GetTickCount64();
+      InterlockedIncrement(&g_dyn_hits);
+      if(obj==g_dyn_obj){ g_dyn_tick=now;
+        if(now-g_dyn.last_sample>=10)dyn_sample(obj,now);
+      } else {
+        // Player lock: promote only on dominant consecutive hits
+        // or stale latch; AI/traffic interleaves, player dominates.
+        AcquireSRWLockExclusive(&g_dyn_lock);
+        if(obj==g_dyn.cand)g_dyn.cand_hits++; else{g_dyn.cand=obj;g_dyn.cand_hits=1;}
+        bool stale=!g_dyn_obj||now-(ULONGLONG)g_dyn_tick>500;
+        if(g_dyn.cand_hits>=16||stale){
+          g_dyn_obj=obj; g_dyn_tick=now;
+          DynSampler fresh; g_dyn=fresh;
+          plat_log("telemetry: player dyn obj=%p promoted hits=%d stale=%d\n",obj,g_dyn.cand_hits,stale?1:0);
+        }
+        ReleaseSRWLockExclusive(&g_dyn_lock);
+      } } }
   typedef unsigned char(*Fn)(void*); return ((Fn)g_dyn_orig437)(self); }
 static void install_telemetry_hook(){
   unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
   g_dyn_vt=(void*)(base+0x5B640E8);
   g_dyn_orig437=FH4PlatformHookVtableSlot(0x5B64190,437,(void*)dyn_slot437);
-  plat_log("telemetry: dyn iface slot437 hook AFTER mods orig=%p (chained, no per-call log)\n",g_dyn_orig437); }
-static float dyn_f(void* o,unsigned off){ return *(float*)((char*)o+off); }
+  plat_log("telemetry: dyn iface slot437 hook AFTER mods orig=%p (pos-delta speed, consistency context, no per-call log)\n",g_dyn_orig437); }
 extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
  if(!out||out->size<sizeof(FH4GameState))return 0;
  unsigned sz=out->size; memset(out,0,sizeof(*out)); out->size=sz;
- out->seq=(unsigned)InterlockedIncrement(&g_ui_event_seq);
+ out->seq=(unsigned)g_ui_event_seq;
  out->garage_id=g_upg_active_garage;
  ULONGLONG now=GetTickCount64(); out->tick_ms=now;
- if(g_view>=0)out->context=2;
- else if(g_shop_tick&&now-(ULONGLONG)g_shop_tick<30000)out->context=3;
- else out->context=0;
- out->valid_mask=0x1; // context+garage
+ out->valid_mask=0x1;
  out->rpm=-1; out->speed_kmh=-1; out->throttle=-1; out->brake=-1;
  out->clutch=-1; out->steering=0; out->gear=-999; out->collision=0;
  for(int i=0;i<4;i++){out->wheel_slip[i]=-1;out->surface[i]=-1;}
- void* o=g_dyn_obj;
- if(o&&now-(ULONGLONG)g_dyn_tick<500){ // 5.2.6 no IsBadReadPtr per poll
-   unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
-   if(*(void**)o==(void*)(base+0x5B640E8)){
-     out->rpm=dyn_f(o,0x6AC)*9.549296f;
-     out->speed_kmh=dyn_f(o,0x1880)*3.6f;
-     out->throttle=dyn_f(o,0x1D70); out->brake=dyn_f(o,0x1D74);
-     out->steering=dyn_f(o,0x1D78); out->clutch=dyn_f(o,0x1D7C);
-     unsigned g=*(unsigned char*)((char*)o+0x100C);
-     out->gear=(g==0?-1:(g==11?0:(int)g));
-     for(int i=0;i<4;i++){ char* w=(char*)o+0x1DB0+i*0x15E0;
-       out->surface[i]=*(unsigned char*)(w+0x1A1); }
-     float dmg=dyn_f(o,0x6B4); if(dyn_f(o,0x57C)>dmg)dmg=dyn_f(o,0x57C);
-     out->collision=(dmg>0.001f)?1:0;
-     if(out->context==0)out->context=1; // fresh dyn = driving
-     out->valid_mask|=0x2|0x4|0x8|0x10|0x20|0x40; } }
+ AcquireSRWLockShared(&g_dyn_lock);
+ int ctx=g_dyn.context; bool pos_valid=g_dyn.pos_valid;
+ float pos_speed=g_dyn.pos_speed; void* o=g_dyn_obj;
+ ULONGLONG age=now-(ULONGLONG)g_dyn_tick;
+ ReleaseSRWLockShared(&g_dyn_lock);
+ if(g_view>=0)out->context=2;
+ else if(ctx!=0&&age<1500)out->context=ctx;
+ else if(g_shop_tick&&now-(ULONGLONG)g_shop_tick<30000)out->context=3;
+ else out->context=0;
+ if(o&&age<500&&*(void**)o==g_dyn_vt&&out->context==1){
+   out->rpm=dyn_f(o,0x6AC)*9.549296f;
+   out->throttle=dyn_f(o,0x1D70); out->brake=dyn_f(o,0x1D74);
+   out->steering=dyn_f(o,0x1D78); out->clutch=dyn_f(o,0x1D7C);
+   unsigned g=*(unsigned char*)((char*)o+0x100C);
+   out->gear=(g==0?-1:(g==11?0:(int)g));
+   for(int i=0;i<4;i++){ char* w=(char*)o+0x1DB0+i*0x15E0;
+     out->surface[i]=*(unsigned char*)(w+0x1A1); }
+   float dmg=dyn_f(o,0x6B4); if(dyn_f(o,0x57C)>dmg)dmg=dyn_f(o,0x57C);
+   out->collision=(dmg>0.001f)?1:0;
+   out->valid_mask|=0x2|0x8|0x10|0x20|0x40;
+   if(pos_valid){ out->speed_kmh=pos_speed*3.6f; out->valid_mask|=0x4; }
+ }
  out->ui_event_seq=(unsigned)g_ui_event_seq;
  g_gamestate=*out; static volatile LONG pub=0;
  if(InterlockedCompareExchange(&pub,1,0)==0)FH4PlatformPublishInterfaceEx("platform","dualsense.gamestate.v1",1,&g_gamestate);
@@ -4003,7 +4095,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.6 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.7 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
