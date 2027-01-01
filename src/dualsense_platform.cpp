@@ -1185,8 +1185,16 @@ DWORD WINAPI shim_get_state(DWORD idx, XINPUT_STATE* state) {
   state->dwPacketNumber = packet;
   return ERROR_SUCCESS;
 }
+static std::atomic<unsigned long long> g_shim_nz[4]{}, g_shim_max[4]{};
+static std::atomic<ULONGLONG> g_shim_nz_tick[4]{};
 DWORD WINAPI shim_set_state(DWORD idx, XINPUT_VIBRATION* vib) {
   g_cnt_shim_set++;
+  if (vib && idx < 4 && (vib->wLeftMotorSpeed || vib->wRightMotorSpeed)) {
+    g_shim_nz[idx]++; g_shim_nz_tick[idx] = GetTickCount64();
+    unsigned m = vib->wLeftMotorSpeed > vib->wRightMotorSpeed ? vib->wLeftMotorSpeed : vib->wRightMotorSpeed;
+    unsigned long long cur = g_shim_max[idx].load();
+    while (m > cur && !g_shim_max[idx].compare_exchange_weak(cur, m)) {}
+  }
   if (vib) {
     g_game_rumble_l = vib->wLeftMotorSpeed / 65535.0f;
     g_game_rumble_r = vib->wRightMotorSpeed / 65535.0f;
@@ -1347,7 +1355,7 @@ std::string status_string() {
             "shim=%d virtual_slot=%d game_rumble=%.2f/%.2f age_ms=%d "
             "claims=%d reports=%llu writes=%llu write_fails=%llu "
             "reconnects=%llu claims_set=%llu claims_expired=%llu "
-            "shim_calls=get:%llu set:%llu caps:%llu",
+            "shim_calls=get:%llu set:%llu caps:%llu shim_nz=%llu/%llu/%llu/%llu shim_max=%llu shim_nz_age_ms=%lld",
             Cfg.enabled, s.present, s.bluetooth, s.edge, s.full_report, s.seq,
             s.battery, s.charging, s.buttons, s.l2, s.r2,
             g_device_in_use.load(), g_icon_look.load(),
@@ -1357,7 +1365,11 @@ std::string status_string() {
             g_cnt_write_fails.load(), g_cnt_reconnects.load(),
             g_cnt_claims.load(), g_cnt_claims_expired.load(),
             g_cnt_shim_get.load(), g_cnt_shim_set.load(),
-            g_cnt_shim_caps.load());
+            g_cnt_shim_caps.load(), g_shim_nz[0].load(), g_shim_nz[1].load(),
+            g_shim_nz[2].load(), g_shim_nz[3].load(),
+            g_shim_max[Cfg.virtual_slot>=0&&Cfg.virtual_slot<4?Cfg.virtual_slot:0].load(),
+            (long long)(g_shim_nz_tick[Cfg.virtual_slot>=0&&Cfg.virtual_slot<4?Cfg.virtual_slot:0].load()
+              ? (long long)(GetTickCount64()-g_shim_nz_tick[Cfg.virtual_slot>=0&&Cfg.virtual_slot<4?Cfg.virtual_slot:0].load()) : -1));
   return buf;
 }
 void cmd_status_ex(void*, const char*, const char*, char* reply,

@@ -119,3 +119,16 @@ platform features) are not in this implementation; game rumble capture
 needs the shim; HD haptics needs a mod callback (no callback = motor
 emulation of captured game rumble only); icon application is file-only;
 gyro steering is an experimental accel tilt, default off.
+
+## 5.2.4 telemetry + rumble route
+Player dyn iface vt 0x5B64190 slot437 heartbeat captures obj (iface-0x560,
+vptr 0x5B640E8 validated). GetGameState fills rpm (obj+0x6AC rad/s),
+speed (obj+0x1880 m/s), gear (obj+0x100C 0=R/11=N), pedals/steering
+(obj+0x1D70..), surface per wheel (wheel+0x1A1, stride 0x15E0),
+collision from damage channels; valid_mask bits 1 context 2 rpm 4 speed
+8 pedals 16 gear 32 surface 64 collision. Slip field unidentified,
+stays -1. Fresh dyn (<500ms) => context=1 driving.
+Rumble: no WGI in build; XInput SetState is only gamepad route,
+DirectInput = wheel FFB/RawGameController. Shim status now reports
+per-slot nonzero count/max/last-nonzero age to decide zero-keepalive
+vs HD-suppression. HD mode zeroes motors: test Vibration=1 to isolate.

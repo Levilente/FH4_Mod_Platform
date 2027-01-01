@@ -672,7 +672,7 @@ static void upg_repair_save(void* self){
 static long long upg_parse_after(const char* s,const char* key){
  const char* p=strstr(s,key); if(!p)return -1; p+=strlen(key);
  while(*p==' '||*p=='=')p++; return strtoll(p,nullptr,10); }
-// 5.2.3: shop query mentions PartEnum many times before the real
+// 5.2.4: shop query mentions PartEnum many times before the real
 // "PartTable.PartEnum = 47" (e.g. "KeyPartEnum AS PartEnum,"),
 // so first-occurrence parsing returned 0 and ensure-owned /
 // fitted-rewrite NEVER ran: ini had fitted+owned, shop showed
@@ -817,7 +817,7 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
              if(q<mod.size()&&mod[q]=='='){ q++; while(q<mod.size()&&mod[q]==' ')q++;
               size_t e=q; while(e<mod.size()&&isdigit((unsigned char)mod[e]))e++;
               if(e>q){ long long v=strtoll(mod.c_str()+q,nullptr,10);
-               // 5.2.3b: fitted literal is the vanilla WheelStyle
+               // 5.2.4b: fitted literal is the vanilla WheelStyle
                // partset id (stock), NOT a custom PartId, so the
                // old custom-only check never rewrote: stock (and
                // any fitted stage) showed owned, never installed.
@@ -1473,7 +1473,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.3 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.4 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1683,7 +1683,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.3\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.4\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1730,9 +1730,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.3")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.3",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.3\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.4")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.4",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.4\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1770,7 +1770,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.3 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.4 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2743,7 +2743,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.3"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.4"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -3101,6 +3101,24 @@ struct FH4GameState{ unsigned size,seq,valid_mask; int context; //0 unknown 1 dr
  int gear; float wheel_slip[4]; int surface[4]; int collision;
  unsigned ui_event_seq; unsigned long long tick_ms; };
 static FH4GameState g_gamestate{};
+// 5.2.4 player-car telemetry: iface vtable 0x5B64190 slot437 heartbeat
+// (dump-proven byte getter obj+0x10EF8); this=iface=obj+0x560.
+// Dominant this = player (nitro census). Fields dump-proven:
+// speed m/s obj+0x1880, engine rad/s obj+0x6AC, gear byte obj+0x100C
+// (0=R,1..10,11=N), applied controls obj+0x1D70 throttle/brake/steer/
+// clutch, wheels obj+0x1DB0 stride 0x15E0 surface byte wheel+0x1A1,
+// damage channels obj+0x6B4 etc = collision consequence. Slip field
+// unidentified: stays -1, valid bit clear, never faked.
+static void* g_dyn_obj=nullptr; static volatile ULONGLONG g_dyn_tick=0;
+static void* g_dyn_orig437=nullptr; static volatile LONG g_dyn_hits=0;
+static unsigned char dyn_slot437(void* self){
+  if(self){ void* obj=(char*)self-0x560;
+    unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+    if(!IsBadReadPtr(obj,0x2000)&&*(void**)obj==(void*)(base+0x5B640E8)){
+      if(g_dyn_obj!=obj)plat_log("telemetry: player dyn obj=%p iface=%p\n",obj,self);
+      g_dyn_obj=obj; g_dyn_tick=GetTickCount64(); InterlockedIncrement(&g_dyn_hits); } }
+  typedef unsigned char(*Fn)(void*); return ((Fn)g_dyn_orig437)(self); }
+static float dyn_f(void* o,unsigned off){ return *(float*)((char*)o+off); }
 extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
  if(!out||out->size<sizeof(FH4GameState))return 0;
  unsigned sz=out->size; memset(out,0,sizeof(*out)); out->size=sz;
@@ -3110,10 +3128,26 @@ extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
  if(g_view>=0)out->context=2;
  else if(g_shop_tick&&now-(ULONGLONG)g_shop_tick<30000)out->context=3;
  else out->context=0;
- out->valid_mask=0x1; // context+garage only
+ out->valid_mask=0x1; // context+garage
  out->rpm=-1; out->speed_kmh=-1; out->throttle=-1; out->brake=-1;
  out->clutch=-1; out->steering=0; out->gear=-999; out->collision=0;
  for(int i=0;i<4;i++){out->wheel_slip[i]=-1;out->surface[i]=-1;}
+ void* o=g_dyn_obj;
+ if(o&&now-(ULONGLONG)g_dyn_tick<500&&!IsBadReadPtr(o,0x6000)){
+   unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+   if(*(void**)o==(void*)(base+0x5B640E8)){
+     out->rpm=dyn_f(o,0x6AC)*9.549296f;
+     out->speed_kmh=dyn_f(o,0x1880)*3.6f;
+     out->throttle=dyn_f(o,0x1D70); out->brake=dyn_f(o,0x1D74);
+     out->steering=dyn_f(o,0x1D78); out->clutch=dyn_f(o,0x1D7C);
+     unsigned g=*(unsigned char*)((char*)o+0x100C);
+     out->gear=(g==0?-1:(g==11?0:(int)g));
+     for(int i=0;i<4;i++){ char* w=(char*)o+0x1DB0+i*0x15E0;
+       out->surface[i]=*(unsigned char*)(w+0x1A1); }
+     float dmg=dyn_f(o,0x6B4); if(dyn_f(o,0x57C)>dmg)dmg=dyn_f(o,0x57C);
+     out->collision=(dmg>0.001f)?1:0;
+     if(out->context==0)out->context=1; // fresh dyn = driving
+     out->valid_mask|=0x2|0x4|0x8|0x10|0x20|0x40; } }
  out->ui_event_seq=(unsigned)g_ui_event_seq;
  g_gamestate=*out; static volatile LONG pub=0;
  if(InterlockedCompareExchange(&pub,1,0)==0)FH4PlatformPublishInterfaceEx("platform","dualsense.gamestate.v1",1,&g_gamestate);
@@ -3741,7 +3775,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.3 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.4 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
@@ -3750,6 +3784,8 @@ static DWORD WINAPI early_bind_thread(LPVOID){
  g_orig182=(Slot182Fn)FH4PlatformHookVtableSlot(0x508C950,182,(void*)slot182);
  g_orig177=(Slot177Fn)FH4PlatformHookVtableSlot(0x508C950,177,(void*)slot177);
  g_orig_invoke=(InvokeFn)FH4PlatformHookVtableSlot(0x5045C00,2,(void*)platform_invoke_hook);
+ g_dyn_orig437=FH4PlatformHookVtableSlot(0x5B64190,437,(void*)dyn_slot437);
+ plat_log("telemetry: dyn iface slot437 hook orig=%p\n",g_dyn_orig437);
  mclg("early binding installed: 4 command descriptors + HUD page slots 176/182 orig176=%p orig182=%p\n",
    (void*)g_orig176,(void*)g_orig182);
  set_stage("platform","early-bind-done idle");
