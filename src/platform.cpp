@@ -21,7 +21,7 @@
 
 static HMODULE g_real = nullptr;
 static std::wstring g_dir;
-static DWORD WINAPI mediapc_thread(LPVOID); static DWORD WINAPI unit_desc_thread(LPVOID); static DWORD WINAPI unit_table_thread(LPVOID); static DWORD WINAPI early_bind_thread(LPVOID); static DWORD WINAPI own_register_thread(LPVOID); static DWORD WINAPI mgr_hook_thread(LPVOID); static void hot_reload(); static void ensure_dir(const std::wstring& p);
+extern "C" int FH4PlatformPadGetState(void*); static void install_telemetry_hook(); static DWORD WINAPI mediapc_thread(LPVOID); static DWORD WINAPI unit_desc_thread(LPVOID); static DWORD WINAPI unit_table_thread(LPVOID); static DWORD WINAPI early_bind_thread(LPVOID); static DWORD WINAPI own_register_thread(LPVOID); static DWORD WINAPI mgr_hook_thread(LPVOID); static void hot_reload(); static void ensure_dir(const std::wstring& p);
 struct LoadedMod{std::wstring dll; HMODULE handle;}; static std::vector<LoadedMod> g_loaded;
 extern "C" __declspec(dllexport) void FH4PlatformSaveSnapshot(); extern "C" __declspec(dllexport) void FH4PlatformCheckUpdates();
 extern "C" __declspec(dllexport) const char* FH4PlatformVersion();
@@ -182,14 +182,18 @@ static volatile LONG g_modscommand_enabled=-1;
 static char g_stage[256]="boot"; static char g_stage_mod[64]="platform";
 static volatile ULONGLONG g_stage_tick=0; static volatile LONG g_stage_seq=0;
 static void vplat_log(const char* fmt, va_list ap) {
+    // 5.2.6 lag fix: persistent handle. 5.2.5 opened/flushed/closed
+    // platform.log on EVERY line; slot437 telemetry logged 42,302
+    // lines in one driving session on the physics thread = the lag.
     if(g_mods_dir.empty()) return;
     if(InterlockedCompareExchange(&g_log_lock_ready,1,0)==0) InitializeCriticalSection(&g_log_lock);
     EnterCriticalSection(&g_log_lock);
-    FILE* f = _wfopen((g_mods_dir + L"\\platform.log").c_str(), L"a");
+    static FILE* f=nullptr;
+    if(!f) f=_wfopen((g_mods_dir + L"\\platform.log").c_str(), L"a");
     if (f) { SYSTEMTIME st; GetLocalTime(&st);
       fprintf(f,"[%02d:%02d:%02d.%03d] ",st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
       vfprintf(f, fmt, ap);
-      fflush(f); fclose(f); }
+      fflush(f); }
     LeaveCriticalSection(&g_log_lock);
 }
 static void plat_log(const char* fmt, ...) {
@@ -302,8 +306,8 @@ static SRWLOCK g_upg_lock=SRWLOCK_INIT;
 static volatile LONG g_upg_active_garage=0;
 static int g_upg_fired_garage[512]={0}; static int g_upg_fired_stage[512];
 static volatile LONG64 g_shop_tick=0; static volatile LONG g_ui_event_seq=0;
-static void upg_set_active_garage(int garage,const char* via); // 5.2.5 fwd
-static void upg_invalidate_owned(int garage,int slot);      // 5.2.5 fwd
+static void upg_set_active_garage(int garage,const char* via); // 5.2.6 fwd
+static void upg_invalidate_owned(int garage,int slot);      // 5.2.6 fwd
 static std::wstring upg_ini(){ return g_mods_dir+L"\\platform-upgrades.ini"; }
 static std::string upg_esc(const char* t){ std::string o; for(const char* p=t?t:"";*p;p++){ if(*p=='\'')o+="''"; else o+=*p; } return o; }
 static int upg_alloc_slot(const char* id,int preferred){
@@ -440,7 +444,7 @@ static void upg_note_fit(int garage,long long partid,const char* via){
  if(stage<32)lo|=(1u<<stage); else hi|=(1u<<(stage-32));
  upg_write_car(garage,id,stage,lo,hi);
  plat_log("upgrade bridge: fit via %s %s garage=%d stage=%d partid=%lld\n",via,id.c_str(),garage,stage,partid);
- // 5.2.5: ensure owned row on fit too. No exec self here, so
+ // 5.2.6: ensure owned row on fit too. No exec self here, so
  // queue DELETE+plain INSERT (runs at next exec batch, before
  // the shop re-query) and invalidate the session guard so the
  // next shop query re-ensures every owned stage with logging.
@@ -554,9 +558,9 @@ static void tune_coll_remove(void* coll,void* item,const char* what){
  plat_log("tuning coll remove: item not found in coll+0x20 array\\n"); }
 static void* g_orig_options_get=nullptr;
 static void* g_orig_categories_get=nullptr;
-static void* g_categories_coll=nullptr; // 5.2.5: captured via Categories getter
+static void* g_categories_coll=nullptr; // 5.2.6: captured via Categories getter
 static void* g_categories_page=nullptr;
-// 5.2.5 dump audit (fh4_image.bin, base 0x7FF6D9950000):
+// 5.2.6 dump audit (fh4_image.bin, base 0x7FF6D9950000):
 // category type 0x7F40160 has exactly two properties: Title
 // desc 0x7F43670 getter 0x1F83F20 reads obj+0x48, Options desc
 // 0x7F436F0 getter 0x1F82240 reads obj+0x50. Page type
@@ -750,7 +754,7 @@ static void tune_install_hooks(){
  *(void**)(base+0x7F42170+0x48)=(void*)tune_value_setter;
  g_orig_tuning_get=*(void**)(base+0x7F437F0+0x40);
  *(void**)(base+0x7F437F0+0x40)=(void*)tune_tuning_getter;
- // 5.2.5: Categories is the bound property (Tuning never is);
+ // 5.2.6: Categories is the bound property (Tuning never is);
  // capturing its collection gives category index = tab.
  g_orig_categories_get=*(void**)(base+0x7F438F0+0x40);
  *(void**)(base+0x7F438F0+0x40)=(void*)tune_categories_getter;
@@ -852,7 +856,7 @@ static std::string upg_neutralize_garage(const char* s,bool& changed){
    o+=col; continue; }
   o+=*p++; }
  return o; }
-// 5.2.5 owned ensure. Schema audit (gamedb_decrypted.slt,
+// 5.2.6 owned ensure. Schema audit (gamedb_decrypted.slt,
 // NewProfile_Career_PurchasedParts): five INT columns, NO
 // primary key, NO unique index - plain INSERT duplicates if
 // repeated, and the old INSERT..SELECT..WHERE NOT EXISTS
@@ -890,7 +894,7 @@ static void upg_ensure_owned(void* self,int garage,int slot){
  g_owned_done[slot]=true; g_owned_done_garage[slot]=garage;
  plat_log("upgrade bridge: ensure owned done %s garage=%d slot=%d fitted=%d owned=%08X%08X rows=%d (session-once, DELETE+INSERT)\n",
   id.c_str(),garage,slot,fitted,hi,lo,inserted); }
-// 5.2.5 active garage: set from ANY Career_Garage Id=/GarageId=
+// 5.2.6 active garage: set from ANY Career_Garage Id=/GarageId=
 // SQL, not only shop/fit paths (airride stage diag proved the
 // mod-side trigger saw speed but applies=0 while garage was
 // unknown/stale). On first-known/change, fire on_stage for
@@ -948,12 +952,12 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
       if(sql_contains(s,"PurchasedParts")||sql_contains(s,"TrackSpacing")||
          (sql_contains(s,"Career_Garage")&&sql_contains(s,"SET"))||
          sql_contains(s,"INSERT INTO Profile")||
-         sql_contains(s,"BEGIN")||sql_contains(s,"COMMIT")||sql_contains(s,"CREATE VIEW"))
+         sql_contains(s,"CREATE VIEW")) // 5.2.6: no BEGIN/COMMIT EXEC-FULL (per-transaction file I/O while driving)
         plat_log("EXEC-FULL %.2000s\n",s);
       // Deferred spacer remap (profile attached proof), before
       // the triggering statement runs. Our remap statements call
       // g_orig_exec directly, so they never re-enter here.
-      // 5.2.5: active garage from any Career_Garage Id=/GarageId=
+      // 5.2.6: active garage from any Career_Garage Id=/GarageId=
       // SQL (not CREATE/INSERT: no concrete current car there).
       if(sql_contains(s,"Career_Garage")&&!sql_contains(s,"CREATE")&&
          !sql_contains(s,"INSERT INTO")){
@@ -1017,7 +1021,7 @@ static uint64_t exec_detour(void* self, void* out, void* sql, void* r9) {
             for(size_t pos=0;(pos=mod.find("PartTable.PartId",pos))!=std::string::npos;){
              size_t q=pos+16; while(q<mod.size()&&mod[q]==' ')q++;
              if(q<mod.size()&&mod[q]=='='){ q++; while(q<mod.size()&&mod[q]==' ')q++;
-              // 5.2.5: fitted literal can be -1 (enum47 marker=-1,
+              // 5.2.6: fitted literal can be -1 (enum47 marker=-1,
               // rewrite=0 in 5.2.3 log: digit check missed the
               // sign). Accept any signed literal.
               size_t e=q; if(e<mod.size()&&(mod[e]=='-'||mod[e]=='+'))e++;
@@ -1679,7 +1683,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
     std::wstring logpath = mods + L"\\platform.log";
     FILE* log = _wfopen(logpath.c_str(), L"a");
     if (!log) return 0;
-    fprintf(log, "FH4 Mod Platform 5.2.5 loaded as dinput8.dll\n");
+    fprintf(log, "FH4 Mod Platform 5.2.6 loaded as dinput8.dll\n");
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     fprintf(log, "process exe: %ls\n", exe);
@@ -1784,6 +1788,7 @@ static DWORD WINAPI probe_thread(LPVOID) {
                 g_mods_registered[i].name.c_str(),g_mods_registered[i].version.c_str(),g_mods_registered[i].repo.c_str());
             fprintf(jf,"],\"state\":\"running\"}\n"); fclose(jf); }
           InterlockedExchange(&g_mods_loaded,1);
+          install_telemetry_hook(); // after mods: nitro/airride identity first
           { HANDLE pt=CreateThread(nullptr,0,command_pipe_thread,nullptr,0,nullptr);
             if(pt)CloseHandle(pt); } }
     }
@@ -1889,7 +1894,7 @@ static void ensure_mods_ini(){
                 "[platform]\nForceSolo=0\n"
                 "[sellcar]\nEnabled=1\n"
                 "[versions]\nautoshow=1.0.0\nfitmentplus=1.0.0\n"
-                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.5\n"
+                "sellcar=1.0.0\nliverymod=1.0.0\nmodscommand=5.2.6\n"
                 "[rows]\n"
                 "sellcar_pricepercent=Sell Price Percent|1|10|100|5\n");
       fclose(f);
@@ -1936,9 +1941,9 @@ static void ensure_mods_ini(){
     if(!present(L"settings",r.key)){
       WritePrivateProfileStringW(L"settings",r.key,r.def,ini.c_str());
       plat_log("mods.ini merge: added missing [settings] %ls=%ls\n",r.key,r.def); changes++; } }
-  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.5")!=0){
-    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.5",ini.c_str());
-    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.5\n"); changes++; }
+  if(!present(L"versions",L"modscommand")||wcscmp(buf,L"5.2.6")!=0){
+    WritePrivateProfileStringW(L"versions",L"modscommand",L"5.2.6",ini.c_str());
+    plat_log("mods.ini merge: stamped [versions] modscommand=5.2.6\n"); changes++; }
   const struct{const wchar_t* name; const wchar_t* def;} shipped[]={
     {L"autoshow",L"1"},{L"modscommand",L"1"},{L"liverymod",L"1"},
     {L"probe",L"0"},{L"sellcar",L"1"},{L"fitmentplus",L"1"}};
@@ -1976,7 +1981,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
             (g_mods_dir+L"\\mods.ini").c_str())?1:0);
         plat_log("modscommand enabled captured at startup: %ld (handler gates on this, not live ini)\n",
                  (long)g_modscommand_enabled);
-        plat_log("FH4 Mod Platform 5.2.5 session start, heartbeat every 2s, stall watchdog 10s\n");
+        plat_log("FH4 Mod Platform 5.2.6 session start, heartbeat every 2s, stall watchdog 10s\n");
         SetUnhandledExceptionFilter(crash_filter); // 4.8.8: from attach, so startup crash logs RVA
         set_stage("platform","dllmain-attach"); start_skip_options();
         HANDLE eb = CreateThread(nullptr, 0, early_bind_thread, nullptr, 0, nullptr); if (eb) CloseHandle(eb); // 5.0.0: command bindings before pause page caches vanilla commands
@@ -2949,7 +2954,7 @@ extern "C" __declspec(dllexport) void FH4PlatformAddUpgrade(const char* table,co
 
 // ---- 5.0.0 API surface (proven mechanisms only, docs/api.md) ----
 static std::string g_mods_dir_a;
-extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.5"; }
+extern "C" __declspec(dllexport) const char* FH4PlatformVersion(){ return "5.2.6"; }
 extern "C" __declspec(dllexport) int FH4PlatformApiVersion(){ return 2; }
 extern "C" __declspec(dllexport) const char* FH4PlatformModsDir(){
  if(g_mods_dir_a.empty()){
@@ -2993,6 +2998,11 @@ extern "C" __declspec(dllexport) unsigned FH4PlatformPadButtons(){
  unsigned buttons=0;
  for(DWORD slot=0;slot<4;slot++){ XINPUT_STATE st{};
    if(XInputGetState(slot,&st)==ERROR_SUCCESS)buttons|=st.Gamepad.wButtons; }
+ // 5.2.6: merge DualSense (platform-owned HID). XInput-only here made
+ // Airride L3 invisible on a DualSense (no stick-held log at all).
+ { struct PadSt{unsigned size,seq;int present,source;unsigned buttons;int lx,ly,rx,ry,l2,r2;unsigned long long tick;};
+   PadSt ps{}; ps.size=sizeof(ps);
+   if(FH4PlatformPadGetState(&ps)&&ps.present)buttons|=ps.buttons; }
  return buttons; }
 extern "C" __declspec(dllexport) int FH4PlatformPadButtonDown(unsigned button){
  return (FH4PlatformPadButtons()&button)!=0; }
@@ -3264,10 +3274,10 @@ static void mclg(const char* fmt,...){
  // log here and previously interleaved/tore lines.
  bool locked=g_mclg_lock_ready!=0;
  if(locked)EnterCriticalSection(&g_mclg_lock);
- FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"a");
+ static FILE*f=nullptr; if(!f)f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"a"); // 5.2.6 persistent
  if(f){ SYSTEMTIME st; GetLocalTime(&st);
   fprintf(f,"[%02d:%02d:%02d.%03d] ",st.wHour,st.wMinute,st.wSecond,st.wMilliseconds);
-  va_list ap; va_start(ap,fmt); vfprintf(f,fmt,ap); va_end(ap); fflush(f); fclose(f); }
+  va_list ap; va_start(ap,fmt); vfprintf(f,fmt,ap); va_end(ap); fflush(f); }
  if(locked)LeaveCriticalSection(&g_mclg_lock); }
 static const unsigned kRowDesc[]={0x7F0DB70,0x7F0DBF0,0x7F0DC70,0x7F0DCF0,0x7F0DD70,0x7F0DDF0,
  0x7F0DE70,0x7F0DEF0,0x7F0DF70,0x7F0DFF0,0x7F0E070,0x7F0E0F0};
@@ -3317,13 +3327,25 @@ static FH4GameState g_gamestate{};
 // unidentified: stays -1, valid bit clear, never faked.
 static void* g_dyn_obj=nullptr; static volatile ULONGLONG g_dyn_tick=0;
 static void* g_dyn_orig437=nullptr; static volatile LONG g_dyn_hits=0;
+static void* g_dyn_vt=nullptr;
 static unsigned char dyn_slot437(void* self){
+  // 5.2.6: NO logging, NO IsBadReadPtr, NO GetModuleHandle per call.
+  // Slot437 runs for every dynamics object (player + AI/traffic,
+  // ~15 rotating in the 5.2.5 log); logging each switch with a file
+  // open/flush/close on the physics thread was the driving lag.
+  // Installed AFTER mods load (see loader) so Nitro/Airride identity
+  // checks see vanilla/foreign-chain as designed, not platform first:
+  // 5.2.5 early install made nitromod failsafe-inert (identity
+  // mismatch slot437) = no nitro at all.
   if(self){ void* obj=(char*)self-0x560;
-    unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
-    if(!IsBadReadPtr(obj,0x2000)&&*(void**)obj==(void*)(base+0x5B640E8)){
-      if(g_dyn_obj!=obj)plat_log("telemetry: player dyn obj=%p iface=%p\n",obj,self);
+    if(*(void**)obj==g_dyn_vt){
       g_dyn_obj=obj; g_dyn_tick=GetTickCount64(); InterlockedIncrement(&g_dyn_hits); } }
   typedef unsigned char(*Fn)(void*); return ((Fn)g_dyn_orig437)(self); }
+static void install_telemetry_hook(){
+  unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
+  g_dyn_vt=(void*)(base+0x5B640E8);
+  g_dyn_orig437=FH4PlatformHookVtableSlot(0x5B64190,437,(void*)dyn_slot437);
+  plat_log("telemetry: dyn iface slot437 hook AFTER mods orig=%p (chained, no per-call log)\n",g_dyn_orig437); }
 static float dyn_f(void* o,unsigned off){ return *(float*)((char*)o+off); }
 extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
  if(!out||out->size<sizeof(FH4GameState))return 0;
@@ -3339,7 +3361,7 @@ extern "C" __declspec(dllexport) int FH4PlatformGetGameState(FH4GameState* out){
  out->clutch=-1; out->steering=0; out->gear=-999; out->collision=0;
  for(int i=0;i<4;i++){out->wheel_slip[i]=-1;out->surface[i]=-1;}
  void* o=g_dyn_obj;
- if(o&&now-(ULONGLONG)g_dyn_tick<500&&!IsBadReadPtr(o,0x6000)){
+ if(o&&now-(ULONGLONG)g_dyn_tick<500){ // 5.2.6 no IsBadReadPtr per poll
    unsigned char* base=(unsigned char*)GetModuleHandleW(nullptr);
    if(*(void**)o==(void*)(base+0x5B640E8)){
      out->rpm=dyn_f(o,0x6AC)*9.549296f;
@@ -3981,7 +4003,7 @@ static void h_all(void* p,void*){handler_common(p,3);}
 static DWORD WINAPI early_bind_thread(LPVOID){
  set_stage("platform","early-bind-start");
  { FILE*f=_wfopen((g_mods_dir+L"\\modscommand.log").c_str(),L"w");
-   if(f){fprintf(f,"modscommand service 5.2.5 (platform-owned, early binding)\n");fclose(f);} }
+   if(f){fprintf(f,"modscommand service 5.2.6 (platform-owned, early binding)\n");fclose(f);} }
  FH4PlatformBindCommand(0x7F22A70,h_installed); // Extras
  FH4PlatformBindCommand(0x7F20E70,h_updates);   // Achievements
  FH4PlatformBindCommand(0x7F20870,h_about);     // WhatsNew
@@ -3990,8 +4012,7 @@ static DWORD WINAPI early_bind_thread(LPVOID){
  g_orig182=(Slot182Fn)FH4PlatformHookVtableSlot(0x508C950,182,(void*)slot182);
  g_orig177=(Slot177Fn)FH4PlatformHookVtableSlot(0x508C950,177,(void*)slot177);
  g_orig_invoke=(InvokeFn)FH4PlatformHookVtableSlot(0x5045C00,2,(void*)platform_invoke_hook);
- g_dyn_orig437=FH4PlatformHookVtableSlot(0x5B64190,437,(void*)dyn_slot437);
- plat_log("telemetry: dyn iface slot437 hook orig=%p\n",g_dyn_orig437);
+ // telemetry slot437 deliberately NOT here: see install_telemetry_hook
  mclg("early binding installed: 4 command descriptors + HUD page slots 176/182 orig176=%p orig182=%p\n",
    (void*)g_orig176,(void*)g_orig182);
  set_stage("platform","early-bind-done idle");
